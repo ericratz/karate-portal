@@ -98,6 +98,9 @@ export default function TakeAttendance() {
         date,
         class_type: classType,
         present_ids: [...present],
+        // Who was ticked when the sheet loaded, so the server can tell what was
+        // changed here from a check-in made on a phone since
+        shown_ids: ctx?.students.filter((s) => s.present).map((s) => s.id) ?? [],
         instructor_keys: [...instructorKeys],
       });
       setMsg(result.removed

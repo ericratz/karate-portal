@@ -9,6 +9,7 @@
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/config.php';
 require_once __DIR__ . '/../../../includes/family.php';
+require_once __DIR__ . '/../../../includes/tuition.php';
 
 api_require_method('GET');
 api_require_role('parent', 'student', 'guest', 'instructor', 'admin');
@@ -42,24 +43,17 @@ $tuition_paid_ids       = [];
 $paid_months_by_student = [];
 $reg_paid_ids           = [];
 $autopay_active_ids     = [];
+$exempt_fees_by_student = [];
 
 if (!empty($family_ids)) {
     $placeholders = implode(',', array_fill(0, count($family_ids), '?'));
 
-    // Tuition paid this month
-    $tp = db()->prepare(
-        "SELECT student_id FROM payments
-         WHERE student_id IN ($placeholders)
-           AND payment_type = 'monthly_tuition'
-           AND MONTH(payment_date) = MONTH(NOW())
-           AND YEAR(payment_date)  = YEAR(NOW())"
-    );
-    $tp->execute($family_ids);
-    $tuition_paid_ids = array_map('intval', $tp->fetchAll(PDO::FETCH_COLUMN));
+    // Tuition paid for this month, whenever the payment was made
+    $tuition_paid_ids = array_values(array_intersect($family_ids, tuition_paid_ids(date('Y-m-01'))));
 
     // All paid tuition months per student (for the month-picker notice)
     $pm = db()->prepare(
-        "SELECT student_id, COALESCE(DATE_FORMAT(month_covered, '%Y-%m-01'), DATE_FORMAT(payment_date, '%Y-%m-01')) AS paid_month
+        'SELECT student_id, ' . TUITION_MONTH_SQL . " AS paid_month
          FROM payments WHERE student_id IN ($placeholders) AND payment_type = 'monthly_tuition'"
     );
     $pm->execute($family_ids);
@@ -85,6 +79,17 @@ if (!empty($family_ids)) {
     );
     $sub->execute($family_ids);
     $autopay_active_ids = array_map('intval', $sub->fetchAll(PDO::FETCH_COLUMN));
+
+    // Fees each person is currently exempt from ('all' covers every fee). The
+    // page warns rather than blocks — somebody may still want to pay.
+    $ex = db()->prepare(
+        "SELECT DISTINCT student_id, waiver_type FROM payment_waivers
+         WHERE student_id IN ($placeholders) AND " . CURRENT_WAIVER_SQL
+    );
+    $ex->execute($family_ids);
+    foreach ($ex->fetchAll() as $row) {
+        $exempt_fees_by_student[(int)$row['student_id']][] = (string)$row['waiver_type'];
+    }
 }
 
 // Month picker options (previous month + current + next 3) — computed server
@@ -113,6 +118,7 @@ api_respond([
     'paid_months_by_student' => (object)$paid_months_by_student,
     'reg_paid_ids'           => $reg_paid_ids,
     'autopay_active_ids'     => $autopay_active_ids,
+    'exempt_fees_by_student' => (object)$exempt_fees_by_student,
     'month_options'          => $month_options,
     'current_month_value'    => date('Y-m-01'),
     'next_month_value'       => date('Y-m-01', mktime(0, 0, 0, (int)date('n') + 1, 1)),

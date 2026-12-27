@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { InstructorBeltTestsData } from '../../api/types';
-import { PageState, TruncatedText } from '../../components/shared';
+import { PageState, TestDetails, TruncatedText } from '../../components/shared';
 import { fmtDate, personName } from '../../format';
 
 export default function BeltTestsAll() {
@@ -205,7 +205,10 @@ export default function BeltTestsAll() {
                       <td>
                         <Link to={`/instructor/student/${t.student_id}`}>{personName(t.student)}</Link>
                       </td>
-                      <td>{t.kyu_dan}</td>
+                      <td>
+                        {t.kyu_dan}
+                        <TestDetails katas={t.katas} grader={t.grader_name} equivalent={t.equivalent_kyu_dan} />
+                      </td>
                       <td>
                         {t.score !== null ? (
                           <span className={`badge ${t.result === 'pass' ? 'bg-success' : 'bg-danger'}`}>

@@ -8,6 +8,8 @@
 services:
   db:
     image: mysql:8.0
+    # Come back after Docker Desktop or the laptop restarts, unless stopped by hand.
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASS}
       MYSQL_DATABASE: ${DB_NAME}
@@ -29,6 +31,7 @@ services:
     build:
       context: .
       dockerfile: docker/app.Dockerfile
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy

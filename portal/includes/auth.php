@@ -56,6 +56,34 @@ function verify_csrf(): void {
 }
 
 // ── Role / login guards ──────────────────────────────────────
+
+/** The role a login has right now: admin flag first, then its roster record. */
+function role_for_user(int $user_id, bool $is_admin): string {
+    if ($is_admin) return 'admin';
+    $stmt = db()->prepare('SELECT student_type FROM students WHERE user_id = ? LIMIT 1');
+    $stmt->execute([$user_id]);
+    return (string)($stmt->fetchColumn() ?: 'student');
+}
+
+/**
+ * Bring a signed-in session up to date with the database: a deactivated or
+ * deleted login is signed out, and a changed role takes effect, on the very
+ * next request instead of whenever the person next signs in.
+ */
+function refresh_session(): void {
+    $user_id = current_user_id();
+    if (!$user_id) return;
+    $stmt = db()->prepare('SELECT is_admin, active FROM users WHERE id = ?');
+    $stmt->execute([$user_id]);
+    $user = $stmt->fetch();
+    if (!$user || !$user['active']) {
+        $_SESSION = [];
+        @session_regenerate_id(true);
+        return;
+    }
+    $_SESSION['role'] = role_for_user($user_id, (bool)$user['is_admin']);
+}
+
 function require_login(): void {
     if (empty($_SESSION['user_id'])) {
         redirect('/login.php');
@@ -157,8 +185,10 @@ function audit(string $action, ?string $target_type = null, ?int $target_id = nu
  * straight from the password, or from two_factor.php once a code has been
  * accepted — and both must set up the session identically. Session state is
  * written in exactly one place.
+ *
+ * @param string|null $audit_action activity-log entry; null when the caller logs its own
  */
-function establish_session(int $user_id, string $username, bool $is_admin): void {
+function establish_session(int $user_id, string $username, bool $is_admin, ?string $audit_action = 'login_success'): void {
     db()->prepare('UPDATE users SET last_login = NOW() WHERE id = ?')->execute([$user_id]);
 
     // @: session_regenerate_id() warns "headers already sent" under CLI/PHPUnit
@@ -167,15 +197,42 @@ function establish_session(int $user_id, string $username, bool $is_admin): void
     $_SESSION['user_id']  = $user_id;
     $_SESSION['username'] = $username;
 
-    $stype = db()->prepare('SELECT student_type FROM students WHERE user_id = ? LIMIT 1');
-    $stype->execute([$user_id]);
-    $stype_val = $stype->fetchColumn() ?: 'student';
-    $_SESSION['role'] = $is_admin ? 'admin' : $stype_val;
+    $_SESSION['role']     = role_for_user($user_id, $is_admin);
 
     // The half-finished login is over; make sure none of it survives.
     unset($_SESSION['twofa_pending']);
 
-    audit('login_success');
+    if ($audit_action !== null) audit($audit_action);
+}
+
+/**
+ * Finish signing in somebody whose identity is proven — by password or by
+ * Google — unless their account still owes a two-factor code. Every way of
+ * signing in goes through here, so none of them can skip the second step.
+ *
+ * Returns 'ok' | 'twofa'
+ */
+function complete_login(int $user_id, string $username, bool $is_admin, string $audit_action = 'login_success'): string {
+    // Nothing about the session is established when a code is owed: the pending
+    // marker below carries no privileges, and every guard checks
+    // $_SESSION['user_id'], which is still unset.
+    require_once __DIR__ . '/twofactor.php';
+    if (twofa_challenge_required($user_id, $is_admin)) {
+        @session_regenerate_id(true);
+        $_SESSION['twofa_pending'] = [
+            'user_id'  => $user_id,
+            'username' => $username,
+            'is_admin' => $is_admin,
+            // The challenge expires with the tab, not eventually: a pending
+            // login left open on a shared machine should not stay resumable.
+            'expires'  => time() + 600,
+        ];
+        audit('login_twofa_required', 'user', $user_id);
+        return 'twofa';
+    }
+
+    establish_session($user_id, $username, $is_admin, $audit_action);
+    return 'ok';
 }
 
 // Returns 'ok' | 'twofa' | 'invalid' | 'inactive' | 'rate_limited'
@@ -220,27 +277,7 @@ function attempt_login(string $username, string $password): string {
              ->execute([$new_hash, $user['id']]);
     }
 
-    // Second factor, if this account has one and this browser is not trusted.
-    // Nothing about the session is established yet: the pending marker below
-    // carries no privileges, and every guard checks $_SESSION['user_id'], which
-    // is still unset. A half-finished login can therefore reach nothing.
-    require_once __DIR__ . '/twofactor.php';
-    if (twofa_challenge_required((int)$user['id'], (bool)$user['is_admin'])) {
-        @session_regenerate_id(true);
-        $_SESSION['twofa_pending'] = [
-            'user_id'  => (int)$user['id'],
-            'username' => $username,
-            'is_admin' => (bool)$user['is_admin'],
-            // The challenge expires with the tab, not eventually: a pending
-            // login left open on a shared machine should not stay resumable.
-            'expires'  => time() + 600,
-        ];
-        audit('login_twofa_required', 'user', (int)$user['id']);
-        return 'twofa';
-    }
-
-    establish_session((int)$user['id'], $username, (bool)$user['is_admin']);
-    return 'ok';
+    return complete_login((int)$user['id'], $username, (bool)$user['is_admin']);
 }
 
 /**
@@ -283,3 +320,4 @@ function hn(string $name): string {
     return htmlspecialchars(ucwords(strtolower($name)));
 }
 
+refresh_session();

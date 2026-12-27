@@ -6,7 +6,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/config.php';
-require_once __DIR__ . '/../includes/paypal.php';
+require_once __DIR__ . '/../includes/subscriptions.php';
 require_login();
 verify_csrf();
 
@@ -51,30 +51,9 @@ if (!$student) {
     exit;
 }
 
-// Block if an active or pending subscription already exists
-$existing = db()->prepare(
-    "SELECT id FROM subscriptions WHERE student_id = ? AND status IN ('active','pending')"
-);
-$existing->execute([$student['id']]);
-if ($existing->fetch()) {
-    header("Location: $back?autopay=already");
-    exit;
-}
-
 try {
-    // Children often have no email of their own — fall back to the payer's
-    $sub = paypal_create_subscription(
-        $student['first_name'],
-        $student['last_name'],
-        $student['email'] ?: ($own['email'] ?? '')
-    );
-
-    db()->prepare('INSERT INTO subscriptions (student_id, paypal_subscription_id, status) VALUES (?,?,?)')
-       ->execute([$student['id'], $sub['id'], 'pending']);
-
-    audit('subscription_create', 'student', $student['id'], 'sub=' . $sub['id']);
-
-    header('Location: ' . $sub['approve_url']);
+    $approve_url = start_subscription($student, (string)($own['email'] ?? ''));
+    header('Location: ' . ($approve_url ?? "$back?autopay=already"));
     exit;
 } catch (RuntimeException $e) {
     log_event('error', 'payment', 'PayPal subscription create failed', ['message' => $e->getMessage(), 'student_id' => $student['id']]);

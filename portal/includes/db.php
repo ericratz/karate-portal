@@ -30,6 +30,13 @@ if (!defined('DB_USER'))    define('DB_USER',    'root');
 if (!defined('DB_PASS'))    define('DB_PASS',    '');
 if (!defined('DB_CHARSET')) define('DB_CHARSET', 'utf8mb4');
 
+// ── Clock ─────────────────────────────────────────────────────────────────
+// The dojo's day, for PHP and MySQL alike. The live database server keeps
+// London time, so NOW()/CURDATE() used to be up to seven hours ahead of the
+// date PHP was working with: an evening payment landed on tomorrow, and on the
+// last of the month in the wrong month.
+date_default_timezone_set('America/Denver');
+
 function db(): PDO {
     static $pdo = null;
     if ($pdo === null) {
@@ -39,6 +46,8 @@ function db(): PDO {
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES   => false,
         ]);
+        // As an offset, because shared hosts rarely load MySQL's zone names
+        $pdo->exec("SET time_zone = '" . date('P') . "'");
     }
     return $pdo;
 }

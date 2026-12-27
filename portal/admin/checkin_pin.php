@@ -10,8 +10,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $new_pin = trim(post_str('pin'));
     if ($new_pin === '') {
         $error = 'PIN cannot be empty.';
+    } elseif (strlen($new_pin) > 20) {
+        $error = 'PIN can be 20 characters at most.';
     } else {
-        db()->prepare('UPDATE checkin_settings SET pin=? WHERE id=1')->execute([$new_pin]);
+        db()->prepare('INSERT INTO checkin_settings (id, pin) VALUES (1, ?) ON DUPLICATE KEY UPDATE pin = VALUES(pin)')
+            ->execute([$new_pin]);
         header('Location: checkin_pin.php?updated=1');
         exit;
     }

@@ -16,7 +16,7 @@ import type {
 } from '../api/types';
 import { PageState } from '../components/shared';
 import { money, personName } from '../format';
-import { buildItems, computeTotal, emptySelection, itemLabel, namesHave } from '../pay';
+import { buildItems, computeTotal, emptySelection, isExempt, itemLabel, namesHave } from '../pay';
 import type { PayItem, PaySelection } from '../pay';
 import { loadPayPalSdk } from '../paypalSdk';
 
@@ -33,6 +33,10 @@ const autopayFlagMsgs: Record<string, AutopayMsg> = {
   error: { type: 'danger', text: 'Something went wrong setting up auto-pay. Please try again or contact Noji.' },
   no_profile: { type: 'danger', text: 'No student profile found.' },
   cancelled: { type: 'success', text: 'Auto-pay cancelled.' },
+  cancel_failed: {
+    type: 'danger',
+    text: 'PayPal did not accept the cancellation, so auto-pay is still on. Please try again or contact Noji.',
+  },
 };
 
 interface Receipt {
@@ -175,6 +179,8 @@ export default function Pay() {
 
   const feeKeys = Object.keys(ctx.fees);
   const paidMonths = ctx.paid_months_by_student[String(selectedId)] ?? [];
+  const exemptFees = ctx.exempt_fees_by_student[String(selectedId)];
+  const selectedName = personName(ctx.family.find((f) => f.id === selectedId)?.name ?? '');
   const tuitionChecked = sel.checkedFees.includes('monthly_tuition');
   const regChecked = sel.checkedFees.includes('registration');
   const donationAmt = parseFloat(sel.donationAmount) || 0;
@@ -325,9 +331,27 @@ export default function Pay() {
                                 onChange={() => toggleFee(key)}
                               />
                             </td>
-                            <td>{ctx.fees[key].label}</td>
+                            <td>
+                              {ctx.fees[key].label}
+                              {isExempt(exemptFees, key) && (
+                                <span className="badge bg-info text-dark ms-2">Exempt</span>
+                              )}
+                            </td>
                             <td className="fw-semibold">{money(ctx.fees[key].amount)}</td>
                           </tr>
+                          {checked && isExempt(exemptFees, key) && (
+                            <tr className="exempt-warning">
+                              <td></td>
+                              <td colSpan={2}>
+                                <div className="alert alert-warning py-2 mb-0 small">
+                                  <strong>{selectedName} is exempt from this fee</strong> and does not
+                                  need to pay it.
+                                  {ctx.family.length > 1 &&
+                                    ' If this payment is for someone else, change “Paying for” above.'}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
                           {key === 'monthly_tuition' && tuitionChecked && (
                             <>
                               <tr>
@@ -581,7 +605,12 @@ export default function Pay() {
                       </div>
                     )}
                   <div className="d-flex justify-content-between align-items-center border-top py-2">
-                    <span className="fw-semibold">{personName(f.name)}</span>
+                    <span>
+                      <span className="fw-semibold">{personName(f.name)}</span>
+                      {isExempt(ctx.exempt_fees_by_student[String(f.id)], 'monthly_tuition') && (
+                        <span className="badge bg-info text-dark ms-2">Exempt from tuition</span>
+                      )}
+                    </span>
                     {autopayIds.includes(f.id) ? (
                       <span className="d-flex align-items-center gap-2">
                         <span className="text-success small fw-semibold">✓ Active</span>

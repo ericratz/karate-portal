@@ -8,6 +8,18 @@ export function personName(name: string): string {
     .replace(/(^|[\s\-'])(\p{L})/gu, (m) => m.toUpperCase());
 }
 
+/**
+ * Today at the dojo, YYYY-MM-DD. Not toISOString(): that is the date in
+ * London, which is already tomorrow by early evening in Utah.
+ */
+export function dojoToday(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 /** "2026-07-04" → "04 Jul 2026" (PHP fmt_date()) */
 export function fmtDate(iso: string): string {
   const d = new Date(iso.slice(0, 10) + 'T00:00:00');
@@ -53,6 +65,19 @@ export function paymentType(type: string): string {
     .split('_')
     .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
     .join(' ');
+}
+
+const PAYMENT_METHODS: Record<string, string> = {
+  paypal: 'PayPal',
+  paypal_subscription: 'PayPal auto-pay',
+  cash: 'Cash',
+  check: 'Check',
+  mail: 'Mail',
+};
+
+/** "paypal_subscription" → "PayPal auto-pay" */
+export function paymentMethod(method: string): string {
+  return PAYMENT_METHODS[method] ?? method;
 }
 
 /** 51.25 → "$51.25" */

@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS students (
     belt_size               VARCHAR(5)  DEFAULT NULL,
     active                  TINYINT(1) NOT NULL DEFAULT 1,
     active_override         TINYINT(1) DEFAULT NULL,
+    UNIQUE KEY uq_students_user (user_id),   -- one roster record per login
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -158,6 +159,15 @@ CREATE TABLE IF NOT EXISTS student_ranks (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
+-- CERTIFICATE COUNTER  (one row: the last certificate number handed out)
+-- Separate from student_ranks so a deleted rank's number is never reused.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS certificate_counter (
+    id          TINYINT NOT NULL PRIMARY KEY,
+    last_number INT     NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
 -- CLASS SESSIONS  (one row per class date)
 -- ------------------------------------------------------------
 -- Who TAUGHT a class is class_session_instructors (below); who RECORDED it is
@@ -212,6 +222,9 @@ CREATE TABLE IF NOT EXISTS class_session_instructors (
 
 -- ------------------------------------------------------------
 -- BELT TESTS  (one row per student per test)
+-- equivalent_rank_id: the grader's "performed at a level equivalent to" — staff
+--   only, and never awards a rank (belt_awarded / student_ranks do that)
+-- katas: comma-separated names from includes/kata.php
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS belt_tests (
     id               INT AUTO_INCREMENT PRIMARY KEY,
@@ -223,10 +236,15 @@ CREATE TABLE IF NOT EXISTS belt_tests (
     fee_paid         TINYINT(1) NOT NULL DEFAULT 0,
     belt_awarded     TINYINT(1) NOT NULL DEFAULT 0,
     notes            TEXT,
+    grader_name        VARCHAR(100) DEFAULT NULL,
+    equivalent_rank_id INT          DEFAULT NULL,
+    katas              VARCHAR(255) DEFAULT NULL,
     created_by       INT,
     created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (student_id)       REFERENCES students(id) ON DELETE CASCADE,
     FOREIGN KEY (rank_testing_for) REFERENCES ranks(id),
+    CONSTRAINT fk_belt_tests_equivalent_rank
+        FOREIGN KEY (equivalent_rank_id) REFERENCES ranks(id) ON DELETE SET NULL,
     FOREIGN KEY (created_by)       REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -306,6 +324,16 @@ CREATE TABLE IF NOT EXISTS expenses (
     recorded_by   INT,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
+-- CHECK-IN SETTINGS  (one row: the PIN for the phone check-in page)
+-- Starts empty: check-in stays closed until an admin sets a PIN.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS checkin_settings (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    pin        VARCHAR(20) NOT NULL DEFAULT '0000',
+    updated_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
@@ -394,11 +422,15 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 -- LINK REQUESTS  (admin alerts generated during registration)
 -- request_type: claimed_existing | new_student | needs_linking
 --               (legacy: new_guest | existing_student | parent)
+-- student_id: the record the login is attached to
+-- claimed_student_id: the instructor record they say is theirs, awaiting an
+--               admin's confirmation (needs_linking only)
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS link_requests (
     id            INT AUTO_INCREMENT PRIMARY KEY,
     user_id       INT NOT NULL,
     student_id    INT DEFAULT NULL,
+    claimed_student_id INT DEFAULT NULL,
     request_type  VARCHAR(50) NOT NULL,
     notes         TEXT NULL,
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -406,7 +438,9 @@ CREATE TABLE IF NOT EXISTS link_requests (
     resolved_at   TIMESTAMP NULL,
     resolved_by   INT NULL,
     FOREIGN KEY (user_id)    REFERENCES users(id)    ON DELETE CASCADE,
-    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL,
+    CONSTRAINT fk_link_requests_claimed
+        FOREIGN KEY (claimed_student_id) REFERENCES students(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------

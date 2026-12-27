@@ -73,7 +73,7 @@ if ($action === 'back1') {
 
     if (!in_array($sel_type, ['claim', 'new', 'not_listed'], true)) {
         $error = 'Please make a selection to continue.';
-    } elseif ($sel_type === 'claim' && !$student_id) {
+    } elseif ($sel_type === 'claim' && offered_match($_SESSION['greg_matches'] ?? [], $student_id) === null) {
         $error = 'Please select a student record.';
     } else {
         $_SESSION['greg_selection'] = [
@@ -92,83 +92,19 @@ if ($action === 'back1') {
         unset($_SESSION['greg'], $_SESSION['greg_matches'], $_SESSION['greg_selection']);
     } else {
         try {
-            db()->beginTransaction();
-
-            // Determine student type from claimed record (or guest for new)
-            if ($sel['type'] === 'claim') {
-                $rs = db()->prepare('SELECT student_type FROM students WHERE id = ? AND user_id IS NULL');
-                $rs->execute([$sel['student_id']]);
-                $stype = $rs->fetchColumn();
-                if (!$stype) {
-                    throw new Exception('That student record was already claimed. Please go back and try again.');
-                }
-                // Guard: student_type='admin' is no longer valid; treat as student
-                if ($stype === 'admin') $stype = 'student';
-            } else {
-                $stype = 'guest';
-            }
-
-            // 1. Create user
-            db()->prepare(
-                'INSERT INTO users (username, password_hash, email, first_name, last_name, date_of_birth)
-                 VALUES (?, ?, ?, ?, ?, ?)'
-            )->execute([
-                $reg['username'],
-                $reg['password_hash'],
-                $reg['email'],
-                $reg['first_name'],
-                $reg['last_name'],
-                $reg['date_of_birth'] ?: null,
-            ]);
-            $user_id = (int)db()->lastInsertId();
-
-            // 2. Link or create student record
-            if ($sel['type'] === 'claim') {
-                db()->prepare('UPDATE students SET user_id = ? WHERE id = ?')
-                     ->execute([$user_id, $sel['student_id']]);
-                $student_id = (int)$sel['student_id'];
-                $alert_type = 'claimed_existing';
-            } else {
-                db()->prepare(
-                    'INSERT INTO students
-                         (user_id, first_name, last_name, date_of_birth, email,
-                          student_type, registration_date, waiver_signed, injury_waiver, active)
-                     VALUES (?, ?, ?, ?, ?, \'guest\', CURDATE(), 0, 0, 1)'
-                )->execute([
-                    $user_id,
-                    $reg['first_name'],
-                    $reg['last_name'],
-                    $reg['date_of_birth'] ?: null,
-                    $reg['email'],
-                ]);
-                $student_id = (int)db()->lastInsertId();
-                $alert_type = ($sel['type'] === 'new') ? 'new_student' : 'needs_linking';
-            }
-
-            // 3. Create admin dashboard alert
-            db()->prepare(
-                'INSERT INTO link_requests (user_id, student_id, request_type) VALUES (?, ?, ?)'
-            )->execute([$user_id, $student_id, $alert_type]);
-
-            // Stamp last_login
-            db()->prepare('UPDATE users SET last_login = NOW() WHERE id = ?')->execute([$user_id]);
-            db()->commit();
-
-            // 4. Log user in immediately
-            session_regenerate_id(true);
-            $_SESSION['user_id']  = $user_id;
-            $_SESSION['role']     = $stype;
-            $_SESSION['username'] = $reg['username'];
-            audit('google_register', 'user', $user_id, "type=$alert_type");
+            $done = complete_registration($reg, $sel, $_SESSION['greg_matches'] ?? []);
 
             unset($_SESSION['greg'], $_SESSION['greg_matches'], $_SESSION['greg_selection'], $_SESSION['google_pending']);
-            header('Location: ' . dashboard_url($stype));
+            establish_session($done['user_id'], (string)$reg['username'], false, null);
+            audit('google_register', 'user', $done['user_id'], 'type=' . $done['alert_type']);
+            header('Location: ' . dashboard_url($_SESSION['role']));
             exit;
-
-        } catch (Exception $e) {
-            db()->rollBack();
-            log_event('error', 'auth', 'Google registration failed', ['message' => $e->getMessage()]);
+        } catch (RegistrationError $e) {
             $error = $e->getMessage();
+            unset($_SESSION['greg_selection']);
+        } catch (Exception $e) {
+            log_event('error', 'auth', 'Google registration failed', ['message' => $e->getMessage()]);
+            $error = 'Something went wrong creating your account. Please try again or contact Noji.';
         }
     }
 }
@@ -409,8 +345,15 @@ if ($step === 'confirm' && ($sel['type'] ?? '') === 'claim') {
             <p class="text-muted small mb-3">
                 Please confirm this is your record. Once you click
                 <strong>Yes, this is me</strong> your account will be
-                created and linked to it.
+                created<?= claim_needs_approval((string)$confirm_student['student_type']) ? '.' : ' and linked to it.' ?>
             </p>
+
+            <?php if (claim_needs_approval((string)$confirm_student['student_type'])): ?>
+            <div class="alert alert-info py-2 small mb-3" id="staffClaimNotice">
+                This is an instructor record, so Noji has to confirm it is you before the two are linked.
+                Until then you will have a guest account.
+            </div>
+            <?php endif; ?>
 
             <div class="confirm-detail mb-3">
                 <div class="row g-2">

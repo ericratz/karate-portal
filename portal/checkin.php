@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/config.php';
+require_once __DIR__ . '/includes/attendance.php';
 start_secure_session();
 date_default_timezone_set('America/Denver');
 
@@ -58,9 +59,13 @@ $pin_error = '';
 if (!$pin_ok && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'pin') {
     $pin_raw = $_POST['pin'] ?? '';
     $guess   = trim(is_string($pin_raw) ? $pin_raw : '');
+    $pin     = get_checkin_pin();
     if (pin_rate_limited($ip)) {
         $pin_error = 'Too many attempts. Try again in 15 minutes.';
-    } elseif ($guess === get_checkin_pin()) {
+    } elseif ($pin === '') {
+        // No PIN stored: stay shut rather than let a blank one match
+        $pin_error = 'Check-in is not set up yet. Please ask the instructor.';
+    } elseif (hash_equals($pin, $guess)) {
         $_SESSION['checkin_pin_date'] = $date;
         header('Location: checkin.php');
         exit;
@@ -77,17 +82,6 @@ $present_ids  = [];
 $session_id_now = null;
 
 if ($pin_ok) {
-    function get_or_create_session(string $date): int {
-        $stmt = db()->prepare('SELECT id FROM class_sessions WHERE session_date = ?');
-        $stmt->execute([$date]);
-        $id = $stmt->fetchColumn();
-        if ($id) return (int)$id;
-        db()->prepare(
-            "INSERT INTO class_sessions (session_date, class_type) VALUES (?, 'class')"
-        )->execute([$date]);
-        return (int)db()->lastInsertId();
-    }
-
     $all_students = db()->query(
         "SELECT id, first_name, last_name FROM students ORDER BY last_name, first_name"
     )->fetchAll();

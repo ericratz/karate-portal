@@ -9,7 +9,7 @@ import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { AdminDonationsData } from '../../api/types';
 import { PageState, TruncatedText } from '../../components/shared';
 import StudentPicker from '../../components/StudentPicker';
-import { fmtDate, personName } from '../../format';
+import { dojoToday, fmtDate, personName } from '../../format';
 
 const METHOD_LABELS: Record<string, string> = {
   cash: 'Cash',
@@ -33,7 +33,7 @@ export default function Donations() {
   // Record form state
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('paypal');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(dojoToday);
   const [donorStudent, setDonorStudent] = useState<{ id: number; label: string } | null>(null);
   const [donorName, setDonorName] = useState('');
   const [notes, setNotes] = useState('');

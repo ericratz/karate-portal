@@ -5,6 +5,7 @@
 
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/family.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
 
 api_require_method('POST');
 api_require_role('parent', 'student', 'guest', 'instructor', 'admin');
@@ -48,8 +49,7 @@ db()->prepare(
 $lu = db()->prepare('SELECT user_id FROM students WHERE id=?');
 $lu->execute([$student_id]);
 if ($uid = $lu->fetchColumn()) {
-    db()->prepare('UPDATE users SET first_name=?, last_name=?, email=? WHERE id=?')
-         ->execute([$first, $last, $email !== '' ? $email : null, (int)$uid]);
+    sync_login_identity((int)$uid, $first, $last, $email);
 }
 
 audit('update_student', 'student', $student_id, 'by_parent_user_id=' . $user_id);

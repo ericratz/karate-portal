@@ -79,6 +79,25 @@ export function ScoreBadge({ result, score }: { result: string; score: number | 
   return <span className={`badge ${cls}`}>{score}%</span>;
 }
 
+/** Muted lines under a belt test's rank: katas performed, grader, equivalent level. */
+export function TestDetails({
+  katas,
+  grader,
+  equivalent,
+}: {
+  katas: string[];
+  grader?: string | null;
+  equivalent?: string | null;
+}) {
+  return (
+    <>
+      {katas.length > 0 && <div className="text-muted small">Kata: {katas.join(', ')}</div>}
+      {grader && <div className="text-muted small">Grader: {grader}</div>}
+      {equivalent && <div className="text-muted small">Level: {equivalent}</div>}
+    </>
+  );
+}
+
 /** Sub-page heading with a back link to the student's dashboard tab. */
 export function SubPageHeading({ studentId, title, name }: { studentId: number; title: string; name: string }) {
   return (

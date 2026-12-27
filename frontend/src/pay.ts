@@ -75,6 +75,11 @@ export function computeTotal(items: PayItem[]): number {
   return Math.round(t * 100) / 100;
 }
 
+/** Whether a person's exemptions cover a fee ('all' covers every one). */
+export function isExempt(exemptFees: string[] | undefined, fee: string): boolean {
+  return exemptFees !== undefined && (exemptFees.includes('all') || exemptFees.includes(fee));
+}
+
 /** Receipt line label for one item. */
 export function itemLabel(fees: Record<string, PayFee>, item: PayItem): string {
   if (item.type === 'donation') return 'Donation';

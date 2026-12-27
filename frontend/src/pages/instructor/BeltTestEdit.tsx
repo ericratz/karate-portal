@@ -4,7 +4,9 @@
 // lower vs regular chart switching by target rank, live subtotal/total/result
 // preview, manual-score fallback on scored edits, fee auto-check from same-day
 // history, and server-side validation surfaced in the alert. The chart section
-// renders hidden (not unmounted) until a student is chosen.
+// renders hidden (not unmounted) until a student is chosen. Kata names and the
+// per-rank rules come from the API (includes/kata.php): choosing "Testing For"
+// always resets the katas to that rank's required ones, to be adjusted after.
 
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -12,11 +14,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { BeltTestEditContext, BeltTestEditStudent, BeltTestSaved } from '../../api/types';
 import { ExtIcon, PageState } from '../../components/shared';
-import { personName } from '../../format';
+import { dojoToday, personName } from '../../format';
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+const DEFAULT_GRADER = 'Noji Ratzlaff';
 
 function testPdfUrl(kyuDan: string | undefined): string | null {
   if (!kyuDan) return null;
@@ -69,12 +69,15 @@ export default function BeltTestEdit() {
 
   const [studentId, setStudentId] = useState(0);
   const [pickerQuery, setPickerQuery] = useState('');
-  const [testDate, setTestDate] = useState(today());
+  const [testDate, setTestDate] = useState(dojoToday());
   const [rankId, setRankId] = useState(0);
   const [scores, setScores] = useState<ScoreState>(emptyScores);
   const [scoreManual, setScoreManual] = useState('');
   const [notes, setNotes] = useState('');
   const [feePaid, setFeePaid] = useState(false);
+  const [grader, setGrader] = useState(DEFAULT_GRADER);
+  const [equivalentRankId, setEquivalentRankId] = useState(0);
+  const [katas, setKatas] = useState<string[]>([]);
 
   useEffect(() => {
     setCtx(null);
@@ -88,10 +91,22 @@ export default function BeltTestEdit() {
           setNotes(data.test.notes);
           setFeePaid(data.test.fee_paid);
           setScoreManual(data.test.score !== null ? String(data.test.score) : '');
-        } else if (preStudent && data.students.some((s) => s.id === preStudent)) {
-          setStudentId(preStudent);
-          const info = data.students.find((s) => s.id === preStudent);
-          if (info?.next_rank_id) setRankId(info.next_rank_id);
+          setGrader(data.test.grader_name);
+          setEquivalentRankId(data.test.equivalent_rank_id ?? 0);
+          setKatas(data.test.katas);
+          return;
+        }
+        setGrader(DEFAULT_GRADER);
+        setEquivalentRankId(0);
+        setKatas([]);
+        const pre = data.students.find((s) => s.id === preStudent);
+        if (pre) {
+          setStudentId(pre.id);
+          setFeePaid(pre.fee_prepaid);
+          if (pre.next_rank_id) {
+            setRankId(pre.next_rank_id);
+            setKatas(data.ranks.find((r) => r.id === pre.next_rank_id)?.katas.required ?? []);
+          }
         }
       })
       .catch((e: unknown) => setError(e instanceof ApiError ? e.message : 'Could not load the form.'));
@@ -120,14 +135,29 @@ export default function BeltTestEdit() {
   const rBasics = num(scores, 'r_basics_form') + num(scores, 'r_basics_eff');
   const rKumite = num(scores, 'r_kumite_form') + num(scores, 'r_kumite_eff');
 
+  // This rank's katas first in the picker, then everything else
+  const rankKatas = rankById.get(rankId)?.katas;
+  const forRank = rankKatas ? [...rankKatas.required, ...rankKatas.choices] : [];
+  const forRankLeft = forRank.filter((k) => !katas.includes(k));
+  const othersLeft = ctx.all_katas.filter((k) => !forRank.includes(k) && !katas.includes(k));
+  const priorKatas = ctx.all_katas.filter((k) =>
+    info?.history.some((h) => h.id !== testId && h.katas.includes(k)),
+  );
+
   const pdfUrl = rankId ? testPdfUrl(rankById.get(rankId)?.kyu_dan) : null;
+
+  function changeRank(id: number) {
+    setRankId(id);
+    setKatas(rankById.get(id)?.katas.required ?? []);
+  }
 
   function selectStudent(s: BeltTestEditStudent) {
     setStudentId(s.id);
     setPickerQuery('');
     if (!isEdit) {
-      setTestDate(today());
-      if (s.next_rank_id) setRankId(s.next_rank_id);
+      setTestDate(dojoToday());
+      setFeePaid(s.fee_prepaid);
+      changeRank(s.next_rank_id ?? rankId);
     }
   }
 
@@ -161,6 +191,9 @@ export default function BeltTestEdit() {
         chart_type: chartType,
         ...Object.fromEntries(fields.map(([k]) => [k, num(scores, k)])),
         score_manual: scoreManual,
+        grader_name: grader,
+        equivalent_rank_id: equivalentRankId || undefined,
+        katas: isLower ? [] : katas,
       });
       if (refPid) {
         navigate(`/instructor/student/${refPid}`);
@@ -347,13 +380,14 @@ export default function BeltTestEdit() {
                 <div className="table-responsive">
                   <table className="table table-sm table-bordered mb-0">
                     <thead className="table-light">
-                      <tr><th>Date</th><th>Testing For</th><th>Score</th><th>Result</th></tr>
+                      <tr><th>Date</th><th>Testing For</th><th>Kata</th><th>Score</th><th>Result</th></tr>
                     </thead>
                     <tbody>
                       {info.history.map((h, i) => (
                         <tr key={i}>
                           <td>{h.test_date.slice(0, 10)}</td>
                           <td>{h.kyu_dan} — {h.rank_name}</td>
+                          <td>{h.katas.length > 0 ? h.katas.join(', ') : '—'}</td>
                           <td>{h.score !== null ? `${h.score}%` : '—'}</td>
                           <td>
                             {h.result === 'pass' ? (
@@ -432,7 +466,8 @@ export default function BeltTestEdit() {
                 <div className="col-md-6">
                   <label className="form-label small fw-semibold mb-1">Testing For *</label>
                   <select name="rank_id" id="chartRankSelect" className="form-select form-select-sm" required
-                          value={rankId || ''} onChange={(e) => setRankId(Number(e.target.value))}>
+                          value={rankId || ''}
+                          onChange={(e) => changeRank(Number(e.target.value))}>
                     <option value="">— select rank —</option>
                     {ctx.ranks
                       .filter((r) => r.kyu_dan !== '3rd Dan')
@@ -440,6 +475,49 @@ export default function BeltTestEdit() {
                         <option key={r.id} value={r.id}>{r.kyu_dan} — {r.name}</option>
                       ))}
                   </select>
+                </div>
+              </div>
+              <div className="row g-2 mb-3">
+                <div className="col-md-6">
+                  <label className="form-label small fw-semibold mb-1" htmlFor="graderName">Grader</label>
+                  <input type="text" name="grader_name" id="graderName" maxLength={100}
+                         className="form-control form-control-sm"
+                         value={grader} onChange={(e) => setGrader(e.target.value)} />
+                </div>
+                {/* 10th and 9th Kyu tests have no kata */}
+                <div className="col-md-6" id="kataSection" style={{ display: isLower ? 'none' : '' }}>
+                  <label className="form-label small fw-semibold mb-1" htmlFor="kataSelect">Kata</label>
+                  {katas.length > 0 && (
+                    <div id="kataChosen" className="d-flex flex-wrap gap-1 mb-1">
+                      {katas.map((k) => (
+                        <span key={k} className="badge bg-primary d-inline-flex align-items-center gap-1">
+                          {k}
+                          <button type="button" className="btn-close btn-close-white" style={{ fontSize: '.55rem' }}
+                                  aria-label={`Remove ${k}`}
+                                  onClick={() => setKatas(katas.filter((x) => x !== k))} />
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <select id="kataSelect" className="form-select form-select-sm" value=""
+                          onChange={(e) => setKatas([...katas, e.target.value])}>
+                    <option value="">— add a kata —</option>
+                    {forRankLeft.length > 0 && (
+                      <optgroup label={`For the ${rankById.get(rankId)?.kyu_dan ?? ''} test`}>
+                        {forRankLeft.map((k) => <option key={k} value={k}>{k}</option>)}
+                      </optgroup>
+                    )}
+                    {othersLeft.length > 0 && (
+                      <optgroup label="Other katas">
+                        {othersLeft.map((k) => <option key={k} value={k}>{k}</option>)}
+                      </optgroup>
+                    )}
+                  </select>
+                  <div className="text-muted small mt-1" id="priorKatas">
+                    {priorKatas.length > 0
+                      ? `Already tested on: ${priorKatas.join(', ')}`
+                      : 'No katas recorded on other tests.'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -535,6 +613,26 @@ export default function BeltTestEdit() {
               ) : (
                 <input type="hidden" name="score_manual" value={scoreManual} readOnly />
               )}
+            </div>
+
+            {/* Equivalent level — staff only, never awards a rank */}
+            <div className="px-3 pb-3 d-flex flex-wrap align-items-center gap-2"
+                 style={{ borderTop: '1px solid #e0e0e0', paddingTop: 14 }}>
+              <label className="small fw-semibold" htmlFor="equivalentRank">
+                This student performed at a level equivalent to
+              </label>
+              <select name="equivalent_rank_id" id="equivalentRank" className="form-select form-select-sm"
+                      style={{ width: 'auto', maxWidth: '100%' }}
+                      value={equivalentRankId || ''}
+                      onChange={(e) => setEquivalentRankId(Number(e.target.value))}>
+                <option value="">— not recorded —</option>
+                {ctx.ranks.map((r) => (
+                  <option key={r.id} value={r.id}>{r.kyu_dan} — {r.name}</option>
+                ))}
+              </select>
+              <span className="text-muted small w-100">
+                Only instructors and admins see this. It does not change the rank awarded.
+              </span>
             </div>
 
             {/* Comments */}

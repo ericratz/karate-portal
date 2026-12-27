@@ -4,6 +4,58 @@ Full version history for the Shotokan Karate Portal. See `README.md` for the cur
 
 ---
 
+## V5.2
+
+The largest update since V5.0: requests from running the dojo day to day, a full audit of the code for hidden
+bugs (all fixed, listed in the table below), and five months of dependency updates. **Needs a database migration** (`v5.2_belt_test_details.sql`, run before uploading).
+`composer.lock` changed, but no portal code depends on it: live deliberately keeps its current `vendor/`.
+
+- **Waiver shows what the account already knows** — in the admin waiver, any of name, birth date, phone, email, street address and city/state/ZIP that is blank on the waiver is filled from the student record, whether or not a waiver is on file. Anything written on the waiver always wins
+- **Payments can be deleted without finding Edit first** — the ✕ is always visible on the Payments page and in the student editor. The confirmation names the payment and says that a PayPal payment is not refunded; the activity log now records whose payment it was, its type and its amount
+- **Deleting a tuition payment no longer demotes a student to guest** — the "no registration payment left" check ran on every payment edit or delete, so anyone without a registration payment on record (exempt, or registered before the portal) lost their student status when an unrelated payment was corrected. It now runs only when a registration payment is involved. Both copies of the function moved to `includes/registration_status.php`
+- **The Pay page flags exemptions** — an exempt fee shows a badge, and selecting it warns that the person does not need to pay. It never blocks the payment
+- **Rosters remember their filters** — the status, account, rank, waiver and attendance dropdowns survive leaving the page, on both the admin and instructor rosters, until the browser tab closes. The search text is not remembered, and a Clear button appears while any filter is on
+- **Grading chart: grader and equivalent level** — Grader starts as Noji Ratzlaff and can be changed. "This student performed at a level equivalent to" is a rank dropdown that never affects the rank awarded. It is staff-only: the family endpoints do not return it
+- **Grading chart: katas** — pick any of the 17 katas on the noji.com test sheets. Choosing Testing For always resets the field to that rank's required katas, which can then be edited. The picker offers that rank's choices first and lists what the student has already been tested on. Hidden for 10th and 9th Kyu, which have none. Katas appear in every belt test history, including the family's. Names and per-rank rules live only in `includes/kata.php`
+- **Undoing a pass takes the rank back** — lowering a score below 80, changing the rank or student, or deleting the test left the awarded rank in Rank History (only deleting from the student editor removed it). All of them now go through `revoke_test_rank()`, which removes only the entry that test created: a rank recorded by hand on another date stays, as does one another passing test supports. Early tests with a result but no score keep their result when edited
+- **Dependencies** — every open Dependabot PR in one pass: React 19.2.8, Testing Library, jest-dom 7, Playwright 1.62, Guzzle 8.2 and the Google client. Vite (8.4.5), Vitest (4.1.12), React Router (7.18.8) and parse5 went past the versions proposed, which had since gained advisories of their own; `npm audit` is clean
+- **The local site restarts with Docker** — `db` and `app` come back when Docker Desktop restarts, unless they were stopped by hand (`restart: unless-stopped`). Development only; live does not use Docker
+- **Tuition month can be corrected** — editing a tuition payment on the Payments page now includes the month it covers, which is what decides who still owes
+- **Schema** — `belt_tests` gained `grader_name`, `equivalent_rank_id` and `katas`; `link_requests` gained `claimed_student_id`; new table `certificate_counter`; `students.user_id` is unique; `checkin_settings` is now part of the install schema
+- **Tests** — 560 Playwright (5 skipped, `PW_RETRIES=0`), 266 PHPUnit (720 assertions), 69 Vitest, Psalm standard + taint clean, strict TypeScript clean. The student-note round-trip spec now deletes its own note rather than the first in the list, which could belong to a spec running beside it. PayPal is now tested against a local stand-in (`portal/tests/paypal_stub.php`); real payments still need a check on live. Every fix in the table below has a PHPUnit test that fails when the fix is taken out again
+
+### Bugs found and fixed
+
+| # | Area | What went wrong | Now |
+|---|------|-----------------|-----|
+| 1 | Sign-up | A new login could end up connected to a roster record that was not that person's, and an instructor record gave staff access straight away | Only a record offered to that person can be chosen. Student, parent and guest records still link automatically; an instructor record waits under Needs Manual Linking until an admin confirms it |
+| 2 | Sign-in | Signing in with Google did not ask an admin for their two-factor code; a password did | Both go through the same check |
+| 3 | Roles | Recording a registration fee turned parents and instructors into students | Only a guest is promoted; parents and instructors always keep their role |
+| 4 | PayPal | "Other" and donation amounts were not checked closely enough on the server | Every amount and month is checked, and prices are set by the server, before any money moves |
+| 5 | Tuition | Tuition Unpaid went by the day somebody paid, so it listed people who paid ahead or were exempt and missed people who had only paid for last month | It goes by the month the payment covers and skips exemptions. The Pay page uses the same rule |
+| 6 | PayPal | A payment for a child could be recorded on the parent, depending on the parent's account type | It is recorded on whoever was chosen on the Pay page |
+| 7 | Auto-pay | Backing out at PayPal's approval page blocked auto-pay for good | The abandoned attempt is closed and a new one starts |
+| 8 | Auto-pay | A charge PayPal reported before the subscription was active, or one that failed to save once, was never recorded | It is recorded whatever the status, dated when PayPal charged it, and PayPal is asked to resend if saving fails |
+| 9 | Auto-pay | "Cancelled" was shown even when PayPal had refused. A plain link could also cancel it | The refusal is shown, and only the button cancels |
+| 10 | Student editor | Deleting a profile erased its payments from the income totals and left auto-pay charging | Refused while there are payments or auto-pay, with the advice to set the person inactive |
+| 11 | Dates | The database and some date boxes ran ahead of Utah time, so an evening entry could land on the next day or month | Everything uses Utah time |
+| 12 | Attendance | Saving a sheet erased phone check-ins made after it was opened | Only what was changed on the sheet is saved |
+| 13 | Attendance | A save that failed halfway wiped the class | All or nothing, and a person deleted meanwhile is skipped |
+| 14 | Attendance | Instructors who taught but were not marked present went inactive, then vanished from old classes when those were saved again | Teaching counts as attending, and whoever taught a class stays on it. Classes started by a phone check-in get the usual teacher |
+| 15 | Ranks | A rank earned by passing a test had no certificate number, and a deleted number was given out again | Every rank gets one, and none is reused. The migration numbers the ranks that had none |
+| 16 | Ranks | Editing an old test reset a rank date that had been corrected by hand | The corrected date stays |
+| 17 | Linking | Linking a duplicate account lost its signed waiver, or left two records on one login | The duplicate is merged: waiver, payments, attendance and all. The database allows one record per login |
+| 18 | Sign-in | Deactivated or deleted logins stayed signed in, and role changes waited for the next sign-in | Both take effect on the next click |
+| 19 | Profiles | Clearing the email of somebody with a login crashed with half the change saved | It saves, and the login keeps its own email for password resets |
+| 20 | Student editor | Adding a donation, or a rank the student already had, crashed. Editing an auto-pay payment said it saved but did not | Donations go to the Donations list, a repeated rank is explained, and auto-pay payments can be edited |
+| 21 | Charts | From the 29th to the 31st, the 12-month charts could repeat one month and skip another | Always the last twelve months |
+| 22 | Check-in | A new install lacked the PIN table, and a blank PIN was accepted when none was stored | The table is part of the schema, and check-in stays closed until a PIN is set |
+| 23 | Belt tests | A test fee paid online never ticked Fee Paid | It ticks the student's earliest unpaid test from the last 30 days, or an upcoming one. If there is none yet, the grading chart starts with Fee Paid ticked when the next test is recorded (within 180 days). Older tests are left alone, since most were never marked paid |
+| 24 | Dates | Clearing Member Since, an exemption's date or a waiver's signed date, or typing a month in a browser without a month picker, crashed the save or stored the date 0000-00-00 | A cleared date keeps its old value or becomes today, and a month that is not YYYY-MM is explained |
+| 25 | Auto-pay | Auto-pay that PayPal had suspended and later resumed could be set up a second time, charging twice | PayPal is asked first, and auto-pay that is running again is not started twice |
+
+---
+
 ## V5.1.1
 
 Instructor navbar tidy-up, plus repository hygiene.

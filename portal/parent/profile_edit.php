@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../includes/account_link.php';
 require_role('parent', 'instructor', 'admin');
 
 $user_id = current_user_id();
@@ -93,8 +94,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['change_passwo
         $lu_stmt = db()->prepare('SELECT user_id FROM students WHERE id=?');
         $lu_stmt->execute([$student_id]);
         if ($linked_uid = $lu_stmt->fetchColumn()) {
-            db()->prepare('UPDATE users SET first_name=?, last_name=?, email=? WHERE id=?')
-                 ->execute([$first, $last, $email ?: null, $linked_uid]);
+            sync_login_identity((int)$linked_uid, $first, $last, $email);
         }
 
         audit('update_student', 'student', $student_id, "by_parent_user_id=$user_id");

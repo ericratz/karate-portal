@@ -11,7 +11,7 @@ import type { FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { InstructorProfileSaved, InstructorStudent, InstructorStudentProfile } from '../../api/types';
-import { PageState } from '../../components/shared';
+import { PageState, TestDetails } from '../../components/shared';
 import { fmtDate, fmtDateWeekday, fmtPhone, money, paymentType, personName } from '../../format';
 
 const typeBadges: Record<string, [string, string]> = {
@@ -232,6 +232,7 @@ export default function StudentProfilePage() {
                             ) : (
                               bt.kyu_dan
                             )}
+                            <TestDetails katas={bt.katas} grader={bt.grader_name} equivalent={bt.equivalent_kyu_dan} />
                           </td>
                           <td>
                             {bt.score !== null ? (
@@ -542,6 +543,7 @@ function AttendanceCard({
         action: 'update_attendance',
         id: data.student.id,
         present_session_ids: [...checked],
+        shown_session_ids: data.attended_sessions.map((a) => a.session_id),
       });
       setEditing(false);
       onUpdated();

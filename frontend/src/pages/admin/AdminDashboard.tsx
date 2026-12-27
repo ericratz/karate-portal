@@ -95,6 +95,11 @@ export default function AdminDashboard() {
               <td>
                 <div className="fw-semibold small">{a.username}</div>
                 <div className="text-muted small">{a.user_name}</div>
+                {a.claimed_name && (
+                  <div className="small claim-note">
+                    Says they are {a.claimed_type} {personName(a.claimed_name)}. Confirm it is really them.
+                  </div>
+                )}
               </td>
               {variant === 'claimed' && (
                 <td className="small">
@@ -119,7 +124,9 @@ export default function AdminDashboard() {
                   onClick={() =>
                     void dismissAlert(
                       a.id,
-                      variant === 'linking'
+                      a.claimed_name
+                        ? 'Dismiss this request? They keep a guest account and are not linked to the instructor record.'
+                        : variant === 'linking'
                         ? 'Dismiss this alert? Use this only if the account is already correctly linked (e.g. a parent-only account with no separate roster record).'
                         : undefined,
                     )

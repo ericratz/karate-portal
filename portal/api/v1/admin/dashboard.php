@@ -10,6 +10,7 @@
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/auto_inactive.php';
 require_once __DIR__ . '/../../../includes/log_retention.php';
+require_once __DIR__ . '/../../../includes/tuition.php';
 
 api_require_role('admin');
 
@@ -50,20 +51,16 @@ $stats = db()->query(
     '
 )->fetch();
 
-// Students who haven't paid tuition this month (active, registered students only).
-$unpaid = db()->query(
+// Students who still owe tuition for this month (active, registered students
+// only): not paid for it, whenever that was, and not exempt.
+$settled = array_flip([...tuition_paid_ids(date('Y-m-01')), ...tuition_exempt_ids()]);
+$unpaid  = array_filter(db()->query(
     'SELECT s.id, s.first_name, s.last_name
      FROM students s
      WHERE s.active = 1
        AND s.student_type IN (\'student\',\'parent\',\'instructor\')
-       AND s.id NOT IN (
-           SELECT student_id FROM payments
-           WHERE payment_type = "monthly_tuition"
-             AND MONTH(payment_date) = MONTH(NOW())
-             AND YEAR(payment_date)  = YEAR(NOW())
-       )
      ORDER BY s.first_name, s.last_name'
-)->fetchAll();
+)->fetchAll(), static fn(array $s): bool => !isset($settled[(int)$s['id']]));
 
 $no_waiver = db()->query(
     'SELECT id, first_name, last_name FROM students WHERE active=1 AND injury_waiver=0 ORDER BY last_name'
@@ -74,10 +71,12 @@ $alerts_claimed = $alerts_new = $alerts_linking = [];
 try {
     $base = 'SELECT lr.id, lr.created_at, lr.student_id,
                      u.id AS user_id, u.username, u.first_name AS u_first, u.last_name AS u_last,
-                     s.first_name AS s_first, s.last_name AS s_last, s.student_type
+                     s.first_name AS s_first, s.last_name AS s_last, s.student_type,
+                     c.first_name AS c_first, c.last_name AS c_last, c.student_type AS claimed_type
               FROM link_requests lr
               JOIN users u ON u.id = lr.user_id
               LEFT JOIN students s ON s.id = lr.student_id
+              LEFT JOIN students c ON c.id = lr.claimed_student_id
               WHERE lr.resolved = 0 AND lr.request_type = ?
               ORDER BY lr.created_at DESC';
     $stmt = db()->prepare($base);
@@ -181,10 +180,7 @@ $don_rows = db()->query(
      ORDER BY month"
 )->fetchAll();
 
-$chart_months = [];
-for ($i = 11; $i >= 0; $i--) {
-    $chart_months[] = date('Y-m', (int) strtotime("-$i months"));
-}
+$chart_months = last_months(12);
 
 $named_types = ['monthly_tuition', 'registration', 'belt_test', 'slc_training', 'seminar'];
 $exp_types   = ['rent', 'equipment', 'utilities', 'supplies', 'other'];
@@ -243,6 +239,9 @@ $alert_row = fn($a) => [
     'username'     => (string)$a['username'],
     'user_name'    => trim(($a['u_first'] ?? '') . ' ' . ($a['u_last'] ?? '')),
     'student_name' => $a['s_first'] !== null ? trim($a['s_first'] . ' ' . $a['s_last']) : null,
+    // Who they say they are, when that record needs an admin's confirmation
+    'claimed_name' => $a['c_first'] !== null ? trim($a['c_first'] . ' ' . $a['c_last']) : null,
+    'claimed_type' => $a['claimed_type'] ?? null,
 ];
 
 api_respond([
@@ -256,7 +255,7 @@ api_respond([
     'unpaid' => array_map(fn($s) => [
         'id'   => (int)$s['id'],
         'name' => trim($s['first_name'] . ' ' . $s['last_name']),
-    ], $unpaid),
+    ], array_values($unpaid)),
     'no_waiver' => array_map(fn($s) => [
         'id'   => (int)$s['id'],
         'name' => trim($s['first_name'] . ' ' . $s['last_name']),

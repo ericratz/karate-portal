@@ -69,6 +69,7 @@ body { background: #f8f9fa; padding-bottom: 57px; }
    table is read from the header cell, so marking the <th> is enough. */
 .table th.delete-col, .table td.delete-col,
 .table th.edit-col, .table td.edit-col,
+.table th.row-delete-col, .table td.row-delete-col,
 .table th.rank-delete-col, .table td.rank-delete-col,
 .table th.pw-action-col, .table td.pw-action-col,
 .table th.pay-action-col, .table td.pay-action-col,
@@ -238,6 +239,8 @@ a:hover { text-decoration: none; }
 }
 
 /* ── Instructor: All Belt Tests (belt_tests_all port) ── */
+/* .row-delete-col is the always-visible counterpart, used for payments: a wrong
+   payment has to be removable without first finding the Edit toggle. */
 .delete-col { display: none; }
 table.editing .delete-col { display: table-cell; }
 

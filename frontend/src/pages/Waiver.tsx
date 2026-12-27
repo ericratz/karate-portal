@@ -12,14 +12,8 @@ import { apiGet, apiPost, ApiError } from '../api/client';
 import type { WaiverSign, WaiverSigned, WaiverStatus } from '../api/types';
 import { isMinor as dobIsMinor } from '../belt';
 import { PageState } from '../components/shared';
-import { fmtDate, fmtPhone, personName } from '../format';
+import { dojoToday, fmtDate, fmtPhone, personName } from '../format';
 import { useSession } from '../SessionContext';
-
-function today(): string {
-  const d = new Date();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  return `${d.getFullYear()}-${m}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 function WLabel({ children }: { children: React.ReactNode }) {
   return <span className="w-label">{children}</span>;
@@ -91,7 +85,7 @@ export default function Waiver() {
     student_id: studentId,
     print_name: '',
     signature: '',
-    signed_date: today(),
+    signed_date: dojoToday(),
     guardian_signature: '',
     guardian_signed_date: '',
     date_of_birth: '',
@@ -166,7 +160,7 @@ export default function Waiver() {
         <div className="alert alert-success mb-3">
           This waiver for <strong>{name}</strong>
           {status.signed_date || justSigned ? (
-            <> was signed on <strong>{fmtDate(status.signed_date ?? today())}</strong>.</>
+            <> was signed on <strong>{fmtDate(status.signed_date ?? dojoToday())}</strong>.</>
           ) : (
             <> has been signed.</>
           )}{' '}

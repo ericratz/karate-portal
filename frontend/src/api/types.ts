@@ -92,6 +92,7 @@ export interface StudentDashboard {
     score: string | number | null;
     fee_paid: string | number;
     belt_awarded: string | number;
+    katas: string[];
   }[];
   rank_history: { rank_id: number; kyu_dan: string; achieved_date: string | null }[];
   active_waivers: string[];
@@ -161,6 +162,8 @@ export interface BeltTestRow {
   score: number | null;
   fee_paid: boolean;
   belt_awarded: boolean;
+  grader_name: string | null;
+  katas: string[];
 }
 
 export interface BeltTestHistory {
@@ -251,6 +254,8 @@ export interface PayContext {
   paid_months_by_student: Record<string, string[]>;
   reg_paid_ids: number[];
   autopay_active_ids: number[];
+  /** Payment types each person is exempt from; 'all' covers every fee. */
+  exempt_fees_by_student: Record<string, string[]>;
   month_options: PayMonthOption[];
   current_month_value: string;
   next_month_value: string;
@@ -364,6 +369,9 @@ export interface InstructorBeltTest {
   student: string;
   kyu_dan: string;
   rank_name: string;
+  grader_name: string | null;
+  katas: string[];
+  equivalent_kyu_dan: string | null;
 }
 
 export interface InstructorBeltTestsData {
@@ -412,6 +420,9 @@ export interface InstructorStudentProfile {
     fee_paid: boolean;
     kyu_dan: string;
     rank_name: string;
+    grader_name: string | null;
+    katas: string[];
+    equivalent_kyu_dan: string | null;
   }[];
   payments: {
     payment_date: string;
@@ -430,12 +441,14 @@ export interface InstructorProfileSaved {
 
 // GET /instructor/belt_test_edit.php
 export interface BeltTestHistoryRow {
+  id: number;
   test_date: string;
   kyu_dan: string;
   rank_name: string;
   result: string;
   score: number | null;
   fee_paid: boolean;
+  katas: string[];
 }
 
 export interface BeltTestEditStudent {
@@ -444,6 +457,7 @@ export interface BeltTestEditStudent {
   name_lf: string;
   current_rank_label: string;
   next_rank_id: number | null;
+  fee_prepaid: boolean; // paid a test fee online that no test has used yet
   history: BeltTestHistoryRow[];
 }
 
@@ -456,9 +470,19 @@ export interface BeltTestEditContext {
     score: number | null;
     notes: string;
     fee_paid: boolean;
+    grader_name: string;
+    equivalent_rank_id: number | null;
+    katas: string[];
   } | null;
   students: BeltTestEditStudent[];
-  ranks: { id: number; kyu_dan: string; name: string; rank_order: number }[];
+  ranks: {
+    id: number;
+    kyu_dan: string;
+    name: string;
+    rank_order: number;
+    katas: { required: string[]; choices: string[] };
+  }[];
+  all_katas: string[];
   is_admin: boolean;
 }
 
@@ -614,6 +638,8 @@ export interface AdminAlertRow {
   username: string;
   user_name: string;
   student_name: string | null;
+  claimed_name: string | null;      // instructor record they say is theirs
+  claimed_type: string | null;
 }
 
 export interface AdminDashboardData {
@@ -694,7 +720,7 @@ export interface CompareAccountData {
     is_admin: boolean;
     active: boolean;
   };
-  existing_link: { id: number; name: string } | null;
+  existing_link: { id: number; name: string; temporary: boolean } | null;
   link_request: {
     id: number;
     request_type: string;
@@ -726,6 +752,7 @@ export interface ResolveLinkData {
     user_name: string;
     user_email: string | null;
     user_dob: string | null;
+    claimed_student_id: number | null;
     duplicate: {
       id: number;
       name: string;
@@ -832,6 +859,7 @@ export interface StudentEditData {
     score: number | null;
     fee_paid: boolean;
     kyu_dan: string;
+    katas: string[];
   }[];
   ranks?: {
     sr_id: number;

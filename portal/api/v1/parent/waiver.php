@@ -95,7 +95,7 @@ if ($signed) {
 
 $print_name    = trim(api_str($input, 'print_name'));
 $signature     = trim(api_str($input, 'signature'));
-$signed_date   = trim(api_str($input, 'signed_date', date('Y-m-d')));
+$signed_date   = api_date($input, 'signed_date', date('Y-m-d'));
 $guardian_sig  = trim(api_str($input, 'guardian_signature'));
 $guardian_date = trim(api_str($input, 'guardian_signed_date'));
 $dob           = trim(api_str($input, 'date_of_birth'));

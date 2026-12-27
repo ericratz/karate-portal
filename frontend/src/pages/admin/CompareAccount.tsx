@@ -64,7 +64,10 @@ export default function CompareAccount() {
 
   const link = async () => {
     if (!s) return;
-    if (!window.confirm(`Link ${u.username} to ${personName(`${s.first_name} ${s.last_name}`)}?`)) return;
+    const mergeNote = data.existing_link?.temporary && data.existing_link.id !== s.id
+      ? '\n\nThe temporary record from their sign-up is merged into this one. This cannot be undone.'
+      : '';
+    if (!window.confirm(`Link ${u.username} to ${personName(`${s.first_name} ${s.last_name}`)}?${mergeNote}`)) return;
     setActionError('');
     try {
       await apiPost('/admin/compare_account.php', {

@@ -10,7 +10,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { apiGet, ApiError } from '../../api/client';
 import type { InstructorDashboardData } from '../../api/types';
 import { ExtIcon, PageState } from '../../components/shared';
-import { fmtDate, personName } from '../../format';
+import { dojoToday, fmtDate, personName } from '../../format';
 
 /** "2099-01-15" → "Thu 15 Jan 2099" (PHP date('D d M Y')) */
 function fmtDateShortDay(iso: string): string {
@@ -28,7 +28,7 @@ function ResultBadge({ result }: { result: string }) {
 export default function InstructorDashboard() {
   const [data, setData] = useState<InstructorDashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [newDate, setNewDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newDate, setNewDate] = useState(dojoToday);
   const navigate = useNavigate();
 
   useEffect(() => {

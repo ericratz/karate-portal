@@ -10,7 +10,7 @@
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/config.php';
 require_once __DIR__ . '/../../../includes/family.php';
-require_once __DIR__ . '/../../../includes/paypal.php';
+require_once __DIR__ . '/../../../includes/subscriptions.php';
 
 api_require_method('POST');
 api_require_role('parent', 'student', 'guest', 'instructor', 'admin');
@@ -41,29 +41,12 @@ if ($action === 'create') {
         api_error('No student profile found.', 404);
     }
 
-    // Block if an active or pending subscription already exists
-    $existing = db()->prepare(
-        "SELECT id FROM subscriptions WHERE student_id = ? AND status IN ('active','pending')"
-    );
-    $existing->execute([$student_id]);
-    if ($existing->fetch()) {
-        api_error('That family member already has an active monthly auto-pay set up.', 409);
-    }
-
     try {
-        // Children often have no email of their own — fall back to the payer's
-        $sub = paypal_create_subscription(
-            $student['first_name'],
-            $student['last_name'],
-            $student['email'] ?: ($own['email'] ?? '')
-        );
-
-        db()->prepare('INSERT INTO subscriptions (student_id, paypal_subscription_id, status) VALUES (?,?,?)')
-           ->execute([$student_id, $sub['id'], 'pending']);
-
-        audit('subscription_create', 'student', $student_id, 'sub=' . $sub['id']);
-
-        api_respond(['approve_url' => $sub['approve_url']]);
+        $approve_url = start_subscription($student, (string)($own['email'] ?? ''));
+        if ($approve_url === null) {
+            api_error('That family member already has an active monthly auto-pay set up.', 409);
+        }
+        api_respond(['approve_url' => $approve_url]);
     } catch (RuntimeException $e) {
         log_event('error', 'payment', 'PayPal subscription create failed', [
             'message' => $e->getMessage(), 'student_id' => $student_id,
@@ -73,20 +56,10 @@ if ($action === 'create') {
 }
 
 if ($action === 'cancel') {
-    $sub = db()->prepare(
-        "SELECT paypal_subscription_id FROM subscriptions WHERE student_id = ? AND status = 'active'"
-    );
-    $sub->execute([$student_id]);
-    $row = $sub->fetch();
-    if (!$row) {
-        api_error('No active auto-pay found for that family member.', 404);
-    }
-
     try {
-        paypal_cancel_subscription($row['paypal_subscription_id']);
-        db()->prepare("UPDATE subscriptions SET status='cancelled' WHERE paypal_subscription_id=?")
-           ->execute([$row['paypal_subscription_id']]);
-        audit('subscription_cancel', 'student', $student_id, 'sub=' . $row['paypal_subscription_id']);
+        if (!cancel_subscriptions($student_id)) {
+            api_error('No active auto-pay found for that family member.', 404);
+        }
         api_respond(['cancelled' => true]);
     } catch (RuntimeException $e) {
         log_event('error', 'payment', 'PayPal subscription cancel failed', [

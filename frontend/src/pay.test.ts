@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildItems, computeTotal, emptySelection, itemLabel, namesHave } from './pay';
+import { buildItems, computeTotal, emptySelection, isExempt, itemLabel, namesHave } from './pay';
 import type { PayFee } from './api/types';
 
 const fees: Record<string, PayFee> = {
@@ -70,6 +70,22 @@ describe('computeTotal', () => {
         { type: 'other', amount: 0.2 },
       ]),
     ).toBe(30.3); // 0.1 + 0.2 floating-point noise must not leak into the total
+  });
+});
+
+describe('isExempt', () => {
+  it('covers only the fee it names', () => {
+    expect(isExempt(['monthly_tuition'], 'monthly_tuition')).toBe(true);
+    expect(isExempt(['monthly_tuition'], 'belt_test')).toBe(false);
+  });
+
+  it("treats 'all' as covering every fee", () => {
+    expect(isExempt(['all'], 'belt_test')).toBe(true);
+  });
+
+  it('is false for somebody with no exemptions', () => {
+    expect(isExempt(undefined, 'monthly_tuition')).toBe(false);
+    expect(isExempt([], 'monthly_tuition')).toBe(false);
   });
 });
 

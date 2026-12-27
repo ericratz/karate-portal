@@ -1,7 +1,7 @@
 // Resolve Linking — React port of admin/resolve_link.php: the new-account
 // and auto-created-duplicate info cards, candidate search, radio-pick table,
-// and the link-to-real-record action (server-side transaction deletes the
-// duplicate guest record and resolves the alert).
+// and the link-to-real-record action (server-side transaction merges the
+// duplicate record into the real one and resolves the alert).
 
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,7 +27,12 @@ export default function ResolveLink() {
       return;
     }
     apiGet<ResolveLinkData>(`/admin/resolve_link.php?lr_id=${lrId}`)
-      .then(setData)
+      .then((d) => {
+        setData(d);
+        // Start on the record they say is theirs, if it is still free
+        const claimed = d.request.claimed_student_id;
+        if (claimed !== null && d.candidates.some((c) => c.id === claimed)) setPickedId(claimed);
+      })
       .catch((e: unknown) => {
         if (e instanceof ApiError && e.status === 404) {
           // Same URL the old PHP page redirected with for an unknown lr_id
@@ -44,6 +49,8 @@ export default function ResolveLink() {
   const q = query.toLowerCase().trim();
   const matches = (c: ResolveLinkData['candidates'][number]) =>
     !q || `${c.first_name} ${c.last_name} ${c.email ?? ''}`.toLowerCase().includes(q);
+
+  const claimed = data.candidates.find((c) => c.id === req.claimed_student_id);
 
   const resolve = async () => {
     if (!pickedId) return;
@@ -64,6 +71,13 @@ export default function ResolveLink() {
       </div>
 
       {actionError && <div className="alert alert-danger">{actionError}</div>}
+      {claimed && (
+        <div className="alert alert-warning" id="claimWarning">
+          This person says they are {claimed.student_type}{' '}
+          <strong>{personName(`${claimed.first_name} ${claimed.last_name}`)}</strong>. Linking gives them{' '}
+          {claimed.student_type} access, including the full roster. Only link if you know this account is really theirs.
+        </div>
+      )}
 
       <div className="row g-4">
         {/* Left: user & auto-created record info */}
@@ -94,7 +108,7 @@ export default function ResolveLink() {
             <div className="card border-0 shadow-sm mt-3">
               <div className="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
                 Auto-Created Record
-                <span className="badge bg-secondary">Will be deleted</span>
+                <span className="badge bg-secondary">Will be merged</span>
               </div>
               <div className="card-body">
                 <dl className="row mb-0 small">
@@ -118,7 +132,8 @@ export default function ResolveLink() {
                   </dd>
                 </dl>
                 <div className="alert alert-warning py-1 small mt-2 mb-0">
-                  This temporary record will be deleted once you link the user to their real record.
+                  This temporary record is merged into their real record once you link them. A signed waiver
+                  or payment on it is kept.
                 </div>
               </div>
             </div>
@@ -126,7 +141,7 @@ export default function ResolveLink() {
 
           <div className="alert alert-info small mt-3">
             <strong>What happens:</strong> The user's login gets linked to the selected real student record.
-            Their temporary auto-created record is deleted. Their account type is determined by the linked
+            Their temporary auto-created record is merged into it. Their account type is determined by the linked
             student record.
           </div>
         </div>

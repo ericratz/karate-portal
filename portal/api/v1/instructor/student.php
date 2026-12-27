@@ -6,12 +6,15 @@
 //   notes (admin only — instructors are write-only), family tabs, and flags.
 // POST {action:"add_note", id, content}                → save a private note
 // POST {action:"update_attendance", id, present_session_ids}
-//   → present=1 for the given sessions, 0 for every other session (bulk
-//     uncheck from the profile's attendance card; instructor-only)
+//   → present=1 for the given sessions, 0 for the others in shown_session_ids
+//     (bulk uncheck from the profile's attendance card; instructor-only)
 // POST {action:"update_profile", id, ...fields}
 //   → own linked record only, same field set + audit as the old page
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/kata.php';
+require_once __DIR__ . '/../../../includes/attendance.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
 
 api_require_role('instructor', 'admin');
 
@@ -74,17 +77,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 
     if ($action === 'update_attendance') {
-        $raw = $input['present_session_ids'] ?? [];
-        $present_ids = array_map('intval', is_array($raw) ? $raw : []);
-        $all_sessions = db()->query('SELECT id FROM class_sessions')->fetchAll(PDO::FETCH_COLUMN);
-        $upsert = db()->prepare(
-            'INSERT INTO attendance (student_id, session_id, present, recorded_by)
-             VALUES (?,?,?,?)
-             ON DUPLICATE KEY UPDATE present=VALUES(present), recorded_by=VALUES(recorded_by)'
-        );
-        foreach ($all_sessions as $sid) {
-            $upsert->execute([$id, (int)$sid, in_array((int)$sid, $present_ids, true) ? 1 : 0, current_user_id()]);
-        }
+        $shown = array_key_exists('shown_session_ids', $input) ? api_int_list($input, 'shown_session_ids') : null;
+        save_student_attendance($id, api_int_list($input, 'present_session_ids'), $shown, current_user_id());
         audit('update_attendance', 'student', $id);
         api_respond(['updated' => true]);
     }
@@ -115,8 +109,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         )->execute([$first, $last, $dob ?: null, $phone, $email, $ec_name, $ec_phone,
                     $street ?: null, $csz ?: null, $medical ?: null, $id]);
         if ($student['user_id']) {
-            db()->prepare('UPDATE users SET first_name=?, last_name=?, email=? WHERE id=?')
-                 ->execute([$first, $last, $email ?: null, (int)$student['user_id']]);
+            sync_login_identity((int)$student['user_id'], $first, $last, $email);
         }
         audit('update_student', 'student', $id, 'by_self');
         $fresh = load_student($id);
@@ -155,9 +148,11 @@ $att->execute([$id]);
 
 $belt_tests = db()->prepare(
     'SELECT bt.id, bt.test_date, bt.result, bt.score, bt.fee_paid,
+            bt.grader_name, bt.katas, eq.kyu_dan AS equivalent_kyu_dan,
             r.kyu_dan, r.name AS rank_name
      FROM belt_tests bt
      JOIN ranks r ON r.id = bt.rank_testing_for
+     LEFT JOIN ranks eq ON eq.id = bt.equivalent_rank_id
      WHERE bt.student_id = ?
      ORDER BY bt.test_date DESC'
 );
@@ -255,6 +250,9 @@ api_respond([
         'fee_paid'  => (bool)$t['fee_paid'],
         'kyu_dan'   => (string)$t['kyu_dan'],
         'rank_name' => (string)$t['rank_name'],
+        'grader_name' => $t['grader_name'] ?? null,
+        'katas'       => katas_from_db($t['katas']),
+        'equivalent_kyu_dan' => $t['equivalent_kyu_dan'] ?? null,
     ], $belt_tests->fetchAll()),
     'payments' => array_map(fn($p) => [
         'payment_date'   => $p['payment_date'],

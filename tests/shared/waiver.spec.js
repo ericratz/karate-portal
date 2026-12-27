@@ -95,14 +95,9 @@ test('waiver form pre-fills signed date as today', async ({ page }) => {
     await login(page, W_USER, W_PASS);
     await page.goto(BASE + '/student/waiver.php');
     const date = await page.inputValue('input[name="signed_date"]');
-    // The SPA fills the date from the browser clock — compute the expected
-    // value in the same page context so timezones can't drift
-    const browserDate = await page.evaluate(() => {
-        const d = new Date();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        return `${d.getFullYear()}-${m}-${String(d.getDate()).padStart(2, '0')}`;
-    });
-    expect(date).toBe(browserDate);
+    // Today in Utah, whatever the clock of the machine running the test says
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver' }).format(new Date());
+    expect(date).toBe(today);
     await logout(page);
 });
 

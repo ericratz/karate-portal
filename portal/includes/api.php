@@ -75,6 +75,46 @@ function api_int(array $input, string $key, int $default = 0): int {
     return is_scalar($val) ? (int)$val : $default;
 }
 
+/**
+ * The last $n months as YYYY-MM, oldest first, ending with the current one.
+ * Counted from the 1st: "a month ago" on the 31st lands in the wrong month.
+ * @return list<string>
+ */
+function last_months(int $n, ?int $now = null): array {
+    $now ??= time();
+    $months = [];
+    for ($i = $n - 1; $i >= 0; $i--) {
+        $months[] = date('Y-m', mktime(0, 0, 0, (int)date('n', $now) - $i, 1, (int)date('Y', $now)));
+    }
+    return $months;
+}
+
+/** Is this a real calendar date in YYYY-MM-DD form? */
+function valid_date(string $date): bool {
+    return preg_match('/^(\d{4})-(\d{2})-(\d{2})\z/', $date, $m) === 1
+        && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
+/** A date from a decoded JSON body; $fallback when the box was cleared or holds no real date. */
+function api_date(array $input, string $key, string $fallback): string {
+    $date = trim(api_str($input, $key));
+    return valid_date($date) ? $date : $fallback;
+}
+
+/** Is this a month in YYYY-MM form? Browsers without a month picker let anything be typed. */
+function valid_month(string $month): bool {
+    return preg_match('/^\d{4}-(0[1-9]|1[0-2])\z/', $month) === 1;
+}
+
+/**
+ * A list of ids from a decoded JSON body, [] if it is anything else.
+ * @return list<int>
+ */
+function api_int_list(array $input, string $key): array {
+    $val = $input[$key] ?? [];
+    return is_array($val) ? array_map('intval', array_values(array_filter($val, 'is_scalar'))) : [];
+}
+
 function api_bool(array $input, string $key): bool {
     return (bool)($input[$key] ?? false);
 }

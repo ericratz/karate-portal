@@ -1,10 +1,11 @@
 <?php
 // /api/v1/instructor/belt_tests.php — the All Belt Tests page.
 // GET  ?student_id&result&year → filtered test list + filter option sources.
-// POST {action:"delete", id}   → removes a test (audited), same as the old
-//                                htmx delete on instructor/belt_tests_all.php.
+// POST {action:"delete", id}   → removes a test (audited) and any rank it awarded.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/belt_helpers.php';
+require_once __DIR__ . '/../../../includes/kata.php';
 
 api_require_role('instructor', 'admin');
 
@@ -18,8 +19,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     if ($del_id <= 0) {
         api_error('Invalid id', 422);
     }
+    $del_q = db()->prepare('SELECT student_id, rank_testing_for, test_date, belt_awarded FROM belt_tests WHERE id=?');
+    $del_q->execute([$del_id]);
+    $del = $del_q->fetch();
     db()->prepare('DELETE FROM belt_tests WHERE id=?')->execute([$del_id]);
     audit('delete_belt_test', 'belt_test', $del_id);
+    if ($del && $del['belt_awarded']) {
+        revoke_test_rank((int)$del['student_id'], (int)$del['rank_testing_for'], (string)$del['test_date']);
+    }
     api_respond(['deleted' => true]);
 }
 
@@ -45,11 +52,13 @@ if (!in_array((int)date('Y'), $years, true)) {
 
 $stmt = db()->prepare(
     'SELECT bt.id, bt.test_date, bt.result, bt.score, bt.fee_paid, bt.belt_awarded, bt.notes,
+            bt.grader_name, bt.katas, eq.kyu_dan AS equivalent_kyu_dan,
             s.id AS student_id, s.first_name, s.last_name,
             r.kyu_dan, r.name AS rank_name
      FROM belt_tests bt
      JOIN students s ON s.id = bt.student_id
      JOIN ranks r    ON r.id = bt.rank_testing_for
+     LEFT JOIN ranks eq ON eq.id = bt.equivalent_rank_id
      WHERE ' . implode(' AND ', $where) . '
      ORDER BY bt.test_date DESC, s.first_name, s.last_name'
 );
@@ -72,6 +81,9 @@ api_respond([
         'student'      => $t['first_name'] . ' ' . $t['last_name'],
         'kyu_dan'      => (string)$t['kyu_dan'],
         'rank_name'    => (string)$t['rank_name'],
+        'grader_name'  => $t['grader_name'] ?? null,
+        'katas'        => katas_from_db($t['katas']),
+        'equivalent_kyu_dan' => $t['equivalent_kyu_dan'] ?? null,
     ], $stmt->fetchAll()),
     'years'    => $years,
     'students' => array_map(fn($s) => [

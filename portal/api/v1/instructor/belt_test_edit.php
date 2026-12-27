@@ -6,13 +6,18 @@
 //   filter picker, chart preselection, and the history panel — batched
 //   queries, mirroring the old page's N+1 fix), and the rank list.
 // POST {action:"save", id?, student_id, test_date, rank_id, fee_paid, notes,
-//       chart_type, sub-scores…, score_manual, ref_pid?}
+//       chart_type, sub-scores…, score_manual, grader_name, katas:[…],
+//       equivalent_rank_id, ref_pid?}
 //   → computes the score server-side exactly like the old page (clamped
 //     sub-scores, manual fallback), derives pass/fail/pending, awards the
 //     rank on a pass, warns (never blocks) on same student+date+rank dupes.
+//     Editing a pass away (or onto another rank or student) takes that rank
+//     back. equivalent_rank_id is an opinion on the chart — it never awards a rank.
 // Deletes go through /instructor/belt_tests.php {action:"delete"}.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/belt_helpers.php';
+require_once __DIR__ . '/../../../includes/kata.php';
 
 api_require_role('instructor', 'admin');
 
@@ -37,6 +42,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $fee        = api_bool($input, 'fee_paid') ? 1 : 0;
     $notes      = trim(api_str($input, 'notes'));
     $chart_type = api_str($input, 'chart_type');
+    $grader     = trim(api_str($input, 'grader_name'));
+    $equiv_id   = api_int($input, 'equivalent_rank_id') ?: null;
+    // The 10th/9th Kyu chart has no kata section
+    $katas      = $chart_type === 'lower' ? null : katas_to_db($input['katas'] ?? null);
 
     // Compute score from sub-scores based on which chart was used
     $score = null;
@@ -67,18 +76,49 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     else                  $result = 'fail';
     $awarded = ($result === 'pass') ? 1 : 0;
 
-    if (!$sid || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !$rank_id) {
+    if (!$sid || !valid_date($date) || !$rank_id) {
         api_error('Student, date, and rank are required.', 422);
+    }
+    if (mb_strlen($grader) > 100) {
+        api_error('Grader name is too long (100 characters at most).', 422);
+    }
+    if ($equiv_id !== null) {
+        $eq = db()->prepare('SELECT COUNT(*) FROM ranks WHERE id=?');
+        $eq->execute([$equiv_id]);
+        if (!(int)$eq->fetchColumn()) {
+            api_error('Unknown rank for the equivalent level.', 422);
+        }
+    }
+
+    $old = null;
+    if ($test_id) {
+        $old_q = db()->prepare(
+            'SELECT student_id, rank_testing_for, test_date, result, score, belt_awarded FROM belt_tests WHERE id=?'
+        );
+        $old_q->execute([$test_id]);
+        $old = $old_q->fetch();
+        if (!$old) {
+            api_error('Belt test not found', 404);
+        }
+        // Early tests carry a result but no score. Editing their notes or katas
+        // must not turn a pass into "pending" and take the rank away.
+        if ($score === null && $old['score'] === null) {
+            $result  = (string)$old['result'];
+            $awarded = (int)$old['belt_awarded'];
+        }
     }
 
     $is_dup = false;
-    if ($test_id) {
+    db()->beginTransaction();   // the test and the rank it earns, together
+    if ($old) {
         db()->prepare(
             'UPDATE belt_tests
              SET student_id=?, test_date=?, rank_testing_for=?,
-                 result=?, score=?, fee_paid=?, belt_awarded=?, notes=?
+                 result=?, score=?, fee_paid=?, belt_awarded=?, notes=?,
+                 grader_name=?, equivalent_rank_id=?, katas=?
              WHERE id=?'
-        )->execute([$sid, $date, $rank_id, $result, $score, $fee, $awarded, $notes ?: null, $test_id]);
+        )->execute([$sid, $date, $rank_id, $result, $score, $fee, $awarded, $notes ?: null,
+                    $grader ?: null, $equiv_id, $katas, $test_id]);
     } else {
         // Duplicate check (warning only, never blocks): same student, date,
         // and rank already recorded — likely entered twice
@@ -90,20 +130,24 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
         db()->prepare(
             'INSERT INTO belt_tests
-             (student_id, test_date, rank_testing_for, result, score, fee_paid, belt_awarded, notes, created_by)
-             VALUES (?,?,?,?,?,?,?,?,?)'
-        )->execute([$sid, $date, $rank_id, $result, $score, $fee, $awarded, $notes ?: null, current_user_id()]);
+             (student_id, test_date, rank_testing_for, result, score, fee_paid, belt_awarded, notes,
+              grader_name, equivalent_rank_id, katas, created_by)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+        )->execute([$sid, $date, $rank_id, $result, $score, $fee, $awarded, $notes ?: null,
+                    $grader ?: null, $equiv_id, $katas, current_user_id()]);
         $test_id = (int)db()->lastInsertId();
     }
 
-    if ($awarded) {
-        db()->prepare(
-            'INSERT INTO student_ranks (student_id, rank_id, achieved_date)
-             VALUES (?,?,?)
-             ON DUPLICATE KEY UPDATE achieved_date = VALUES(achieved_date)'
-        )->execute([$sid, $rank_id, $date]);
-        audit('belt_awarded', 'student', $sid, "rank_id=$rank_id date=$date");
+    if ($old && $old['belt_awarded']
+        && (!$awarded || (int)$old['rank_testing_for'] !== $rank_id || (int)$old['student_id'] !== $sid)) {
+        revoke_test_rank((int)$old['student_id'], (int)$old['rank_testing_for'], (string)$old['test_date']);
     }
+
+    if ($awarded) {
+        $same = $old && $old['belt_awarded'] && (int)$old['rank_testing_for'] === $rank_id && (int)$old['student_id'] === $sid;
+        award_test_rank($sid, $rank_id, $date, $same ? (string)$old['test_date'] : null);
+    }
+    db()->commit();
 
     api_respond([
         'test_id'   => $test_id,
@@ -136,6 +180,9 @@ if ($test_id) {
         'score'      => $row['score'] !== null ? (int)$row['score'] : null,
         'notes'      => $row['notes'] ?? '',
         'fee_paid'   => (bool)$row['fee_paid'],
+        'grader_name'        => $row['grader_name'] ?? '',
+        'equivalent_rank_id' => $row['equivalent_rank_id'] !== null ? (int)$row['equivalent_rank_id'] : null,
+        'katas'              => katas_from_db($row['katas']),
     ];
 }
 
@@ -168,22 +215,26 @@ foreach ($rank_rows as $rr) {
 // All belt-test history in one query, grouped per student
 $history_by_student = [];
 $hist_rows = db()->query(
-    'SELECT bt.student_id, bt.test_date, r.kyu_dan, r.name AS rank_name,
-            bt.result, bt.score, bt.fee_paid
+    'SELECT bt.id, bt.student_id, bt.test_date, r.kyu_dan, r.name AS rank_name,
+            bt.result, bt.score, bt.fee_paid, bt.katas
      FROM belt_tests bt
      JOIN ranks r ON r.id = bt.rank_testing_for
      ORDER BY bt.test_date DESC'
 )->fetchAll();
 foreach ($hist_rows as $hr) {
     $history_by_student[(int)$hr['student_id']][] = [
+        'id'        => (int)$hr['id'],
         'test_date' => $hr['test_date'],
         'kyu_dan'   => (string)$hr['kyu_dan'],
         'rank_name' => (string)$hr['rank_name'],
         'result'    => (string)$hr['result'],
         'score'     => $hr['score'] !== null ? (int)$hr['score'] : null,
         'fee_paid'  => (bool)$hr['fee_paid'],
+        'katas'     => katas_from_db($hr['katas']),
     ];
 }
+
+$fee_prepaid = belt_fee_prepaid_ids();
 
 $students = [];
 foreach ($all_students as $s) {
@@ -208,6 +259,7 @@ foreach ($all_students as $s) {
         'name_lf'            => $s['last_name'] . ', ' . $s['first_name'],
         'current_rank_label' => $cur ? ($cur['kyu_dan'] . ' — ' . $cur['name']) : 'Unranked',
         'next_rank_id'       => $next_rank ? (int)$next_rank['id'] : null,
+        'fee_prepaid'        => isset($fee_prepaid[$sid]),
         'history'            => $history_by_student[$sid] ?? [],
     ];
 }
@@ -220,6 +272,8 @@ api_respond([
         'kyu_dan'    => (string)$r['kyu_dan'],
         'name'       => (string)$r['name'],
         'rank_order' => (int)$r['rank_order'],
+        'katas'      => kata_rules((string)$r['kyu_dan']),
     ], $all_ranks),
+    'all_katas' => ALL_KATAS,
     'is_admin' => $is_admin,
 ]);

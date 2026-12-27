@@ -29,13 +29,16 @@ $email  = $guser->email         ?? '';
 $first  = $guser->givenName     ?? '';
 $last   = $guser->familyName    ?? '';
 
-if ($email === '') {
-    log_event('warning', 'auth', 'Google OAuth: no email returned from userinfo');
+if ($email === '' || $guser->verifiedEmail === false) {
+    log_event('warning', 'auth', 'Google OAuth: no verified email returned from userinfo');
     redirect('/login.php?error=google_failed');
 }
 
 // ── Existing account — log in directly ───────────────────────
-$stmt = db()->prepare('SELECT id, username, is_admin, active FROM users WHERE email = ? LIMIT 1');
+$stmt = db()->prepare(
+    // Two logins can share an email (a parent and child): prefer one that works
+    'SELECT id, username, is_admin, active FROM users WHERE email = ? ORDER BY active DESC, id LIMIT 1'
+);
 $stmt->execute([$email]);
 $user = $stmt->fetch();
 
@@ -45,18 +48,10 @@ if ($user) {
         redirect('/login.php?error=inactive');
     }
 
-    session_regenerate_id(true);
-    $_SESSION['user_id']  = $user['id'];
-    $_SESSION['username'] = $user['username'];
-
-    $stype = db()->prepare('SELECT student_type FROM students WHERE user_id = ? LIMIT 1');
-    $stype->execute([$user['id']]);
-    $stype_val = $stype->fetchColumn() ?: 'student';
-    $_SESSION['role'] = $user['is_admin'] ? 'admin' : $stype_val;
-
-    db()->prepare('UPDATE users SET last_login = NOW() WHERE id = ?')->execute([$user['id']]);
-    audit('google_login_success');
-
+    // Two-factor applies here exactly as it does to a password login
+    if (complete_login((int)$user['id'], (string)$user['username'], (bool)$user['is_admin'], 'google_login_success') === 'twofa') {
+        redirect('/two_factor.php');
+    }
     header('Location: ' . dashboard_url($_SESSION['role']));
     exit;
 }

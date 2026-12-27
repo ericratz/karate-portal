@@ -10,10 +10,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { StudentEditData } from '../../api/types';
-import { PageState } from '../../components/shared';
-import { fmtDate, fmtDateTime, fmtDateWeekday, fmtPhone, paymentType, personName } from '../../format';
-
-const today = () => new Date().toISOString().slice(0, 10);
+import { PageState, TestDetails } from '../../components/shared';
+import { dojoToday, fmtDate, fmtDateTime, fmtDateWeekday, fmtPhone, money, paymentMethod, paymentType, personName } from '../../format';
 
 const WAIVER_TYPE_OPTIONS: [string, string][] = [
   ['monthly_tuition', 'Monthly Tuition'],
@@ -81,7 +79,7 @@ const emptyProfile: ProfileForm = {
   ec_phone: '',
   street_address: '',
   city_state_zip: '',
-  registration_date: today(),
+  registration_date: dojoToday(),
   account_type: 'guest',
   active_override: 'auto',
   uniform_size: '',
@@ -249,6 +247,7 @@ export default function StudentEdit() {
       return true;
     } catch (e: unknown) {
       setActionError(e instanceof ApiError ? e.message : 'The action failed.');
+      window.scrollTo(0, 0); // the message is at the top, the button may not be
       return false;
     }
   };
@@ -289,7 +288,7 @@ export default function StudentEdit() {
       ec_phone: s.emergency_contact_phone ?? '',
       street_address: s.street_address ?? '',
       city_state_zip: s.city_state_zip ?? '',
-      registration_date: s.registration_date ?? today(),
+      registration_date: s.registration_date ?? dojoToday(),
       account_type: s.student_type,
       active_override: s.active_override === null ? 'auto' : String(s.active_override),
       uniform_size: s.uniform_size ?? '',
@@ -317,7 +316,7 @@ export default function StudentEdit() {
   const deleteProfile = async () => {
     if (
       !window.confirm(
-        `Permanently delete ${s.first_name} ${s.last_name}?\n\nThis removes their profile, attendance, payments, and login account. This cannot be undone.`,
+        `Permanently delete ${s.first_name} ${s.last_name}?\n\nThis removes their profile, attendance, and login account. This cannot be undone.`,
       )
     ) {
       return;
@@ -328,6 +327,7 @@ export default function StudentEdit() {
       navigate('/admin/roster');
     } catch (e: unknown) {
       setActionError(e instanceof ApiError ? e.message : 'Delete failed.');
+      window.scrollTo(0, 0);
     }
   };
 
@@ -495,7 +495,11 @@ export default function StudentEdit() {
                       if (!attEditing) {
                         setAttEditing(true);
                       } else {
-                        void post({ action: 'update_attendance', att_present: [...attPresent] }).then((ok) => {
+                        void post({
+                          action: 'update_attendance',
+                          att_present: [...attPresent],
+                          att_shown: (data.attendance ?? []).map((a) => a.session_id),
+                        }).then((ok) => {
                           if (ok) setAttEditing(false);
                         });
                       }
@@ -621,6 +625,7 @@ export default function StudentEdit() {
                         <th>Method</th>
                         <th>Amount</th>
                         <th className="pay-action-col" />
+                        <th className="row-delete-col" />
                       </tr>
                     </thead>
                     <tbody>
@@ -631,7 +636,11 @@ export default function StudentEdit() {
                           editOpen={payEditRows.has(p.id)}
                           onToggle={() => togglePayRow(p.id)}
                           onDelete={() => {
-                            if (window.confirm('Delete this payment?')) {
+                            const what = `${paymentType(p.payment_type)}, ${money(p.amount)}, ${fmtDate(p.payment_date)}`;
+                            const refundNote = p.payment_method.startsWith('paypal')
+                              ? '\n\nThis only removes the record here. It does not refund the PayPal payment.'
+                              : '';
+                            if (window.confirm(`Delete this payment? This cannot be undone.\n\n${what}${refundNote}`)) {
                               void post({ action: 'delete_payment', payment_id: p.id });
                             }
                           }}
@@ -805,6 +814,7 @@ export default function StudentEdit() {
                           >
                             {bt.kyu_dan}
                           </Link>
+                          <TestDetails katas={bt.katas} />
                         </span>
                         {bt.score !== null ? (
                           <span className={`badge ${bt.result === 'pass' ? 'bg-success' : 'bg-danger'}`}>{bt.score}%</span>
@@ -1148,7 +1158,7 @@ function AddPaymentForm({
   onCancel: () => void;
 }) {
   const [form, setForm] = useState({
-    payment_date: today(),
+    payment_date: dojoToday(),
     amount: '',
     payment_type: 'monthly_tuition',
     payment_method: 'paypal',
@@ -1227,7 +1237,7 @@ function AddRankForm({
   onCancel: () => void;
 }) {
   const [rankId, setRankId] = useState('');
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(dojoToday());
   return (
     <form
       onSubmit={(e) => {
@@ -1277,7 +1287,7 @@ function AddExemptionForm({
   onSave: (form: Record<string, string>) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [form, setForm] = useState({ waiver_type: 'monthly_tuition', granted_date: today(), reason: '' });
+  const [form, setForm] = useState({ waiver_type: 'monthly_tuition', granted_date: dojoToday(), reason: '' });
   return (
     <form
       onSubmit={(e) => {
@@ -1354,24 +1364,34 @@ function PayRows({
       <tr className="pay-data-row">
         <td>{fmtDate(p.payment_date)}</td>
         <td>{paymentType(p.payment_type)}</td>
-        <td>{Object.fromEntries(METHOD_OPTIONS)[p.payment_method] ?? p.payment_method}</td>
+        <td>{paymentMethod(p.payment_method)}</td>
         <td>${p.amount.toFixed(2)}</td>
-        {p.is_donation ? (
-          <td className="pay-action-col text-nowrap">
+        <td className="pay-action-col text-nowrap">
+          {p.is_donation ? (
             <a href="donations.php" className="btn btn-sm btn-action py-0">Donations</a>
-          </td>
-        ) : (
-          <td className="pay-action-col text-nowrap">
-            <button type="button" className="btn btn-sm btn-action py-0 me-1 toggle-pay-row-btn" data-id={p.id} onClick={onToggle}>
+          ) : (
+            <button type="button" className="btn btn-sm btn-action py-0 toggle-pay-row-btn" data-id={p.id} onClick={onToggle}>
               Edit
             </button>
-            <button type="button" className="btn btn-sm btn-outline-danger py-0" onClick={onDelete}>✕</button>
-          </td>
-        )}
+          )}
+        </td>
+        <td className="row-delete-col">
+          {!p.is_donation && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger py-0 px-2"
+              title="Delete payment"
+              aria-label="Delete payment"
+              onClick={onDelete}
+            >
+              ✕
+            </button>
+          )}
+        </td>
       </tr>
       {!p.is_donation && (
         <tr id={`pay-edit-${p.id}`} className="pay-edit-row" style={{ display: editOpen ? '' : 'none' }}>
-          <td colSpan={5}>
+          <td colSpan={6}>
             <form
               className="row g-2 align-items-end py-1"
               onSubmit={(e) => {
@@ -1409,6 +1429,9 @@ function PayRows({
                   value={form.payment_method}
                   onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
                 >
+                  {p.payment_method === 'paypal_subscription' && (
+                    <option value="paypal_subscription">{paymentMethod('paypal_subscription')}</option>
+                  )}
                   {METHOD_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
               </div>

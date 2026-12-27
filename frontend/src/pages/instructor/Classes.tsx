@@ -9,7 +9,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { apiGet, ApiError } from '../../api/client';
 import type { SessionsData } from '../../api/types';
 import { ExtIcon, PageState } from '../../components/shared';
-import { fmtDateWeekday, personName } from '../../format';
+import { dojoToday, fmtDateWeekday, personName } from '../../format';
 import { useSession } from '../../SessionContext';
 
 const classTypeLabels: Record<string, string> = { class: 'Class', seminar: 'Seminar', private: 'Private' };
@@ -24,7 +24,7 @@ export default function Classes() {
   const [data, setData] = useState<SessionsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
-  const [newDate, setNewDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newDate, setNewDate] = useState(dojoToday);
 
   useEffect(() => {
     setData(null);

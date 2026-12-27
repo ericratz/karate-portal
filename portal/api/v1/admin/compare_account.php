@@ -8,6 +8,7 @@
 //      old admin/compare_account.php.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
 
 api_require_role('admin');
 
@@ -23,9 +24,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         if (!$uid || !$sid) {
             api_error('Invalid user or student selection.', 422);
         }
-        db()->prepare('UPDATE students SET user_id = NULL WHERE user_id = ?')->execute([$uid]);
-        db()->prepare('UPDATE students SET user_id = ? WHERE id = ?')->execute([$uid, $sid]);
-        audit('link_account', 'user', $uid, "student_id=$sid");
+        try {
+            db()->beginTransaction();
+            $merged = link_user_to_student($uid, $sid);
+            db()->commit();
+        } catch (RuntimeException $e) {
+            db()->rollBack();
+            log_event('error', 'system', 'Account linking failed', ['message' => $e->getMessage()]);
+            api_error('Linking failed — no changes were made.', 422);
+        }
+        audit('link_account', 'user', $uid, "student_id=$sid" . ($merged ? " merged=$merged" : ''));
         if ($lrid) {
             try {
                 db()->prepare(
@@ -121,6 +129,8 @@ api_respond([
     'existing_link' => $existing_link !== null ? [
         'id'   => (int)$existing_link['id'],
         'name' => trim($existing_link['first_name'] . ' ' . $existing_link['last_name']),
+        // Created by their own sign-up: linking merges it instead of leaving it behind
+        'temporary' => signup_record_id($user_id) === (int)$existing_link['id'],
     ] : null,
     'link_request' => $link_req !== null ? [
         'id'           => (int)$link_req['id'],

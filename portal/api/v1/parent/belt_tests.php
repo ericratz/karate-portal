@@ -1,9 +1,12 @@
 <?php
 // GET /api/v1/parent/belt_tests.php?student_id=N — belt test history for one
 // family member. Mirrors parent/belt_tests.php.
+// The grader's "equivalent level" is deliberately NOT returned here: it is a
+// staff-only assessment, shared at the instructor's discretion.
 
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/family.php';
+require_once __DIR__ . '/../../../includes/kata.php';
 
 api_require_method('GET');
 api_require_role('parent', 'student', 'guest', 'instructor', 'admin');
@@ -23,7 +26,8 @@ if ($student === false) {
 }
 
 $tests_stmt = db()->prepare(
-    'SELECT bt.test_date, r.name AS rank_name, r.kyu_dan, bt.result, bt.score, bt.fee_paid, bt.belt_awarded
+    'SELECT bt.test_date, r.name AS rank_name, r.kyu_dan, bt.result, bt.score, bt.fee_paid, bt.belt_awarded,
+            bt.grader_name, bt.katas
      FROM belt_tests bt
      JOIN ranks r ON r.id = bt.rank_testing_for
      WHERE bt.student_id = ?
@@ -40,6 +44,8 @@ $tests = array_map(static function (array $t): array {
         'score'        => isset($t['score']) ? (int)$t['score'] : null,
         'fee_paid'     => (bool)$t['fee_paid'],
         'belt_awarded' => (bool)$t['belt_awarded'],
+        'grader_name'  => $t['grader_name'] ?? null,
+        'katas'        => katas_from_db($t['katas']),
     ];
 }, $tests_stmt->fetchAll());
 

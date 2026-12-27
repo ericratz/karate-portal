@@ -2,8 +2,8 @@
 // the required student picker (?action=add opens it, &student_id=/&type=
 // prefill it — the dashboard's Record Payment links rely on that), per-type
 // auto-amount, duplicate-tuition warning, student/type/method/year filters
-// (server-side WHERE like the old page), the "+" per-row prefill button, and
-// the Edit-toggle inline edit rows + delete column.
+// (server-side WHERE like the old page), the "+" per-row prefill button, the
+// Edit-toggle inline edit rows, and an always-visible delete column.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -12,7 +12,7 @@ import type { AdminPayment, AdminPaymentsData, PaymentRecorded } from '../../api
 import { PageState, TruncatedText } from '../../components/shared';
 import StudentPicker from '../../components/StudentPicker';
 import type { StudentPickerHandle } from '../../components/StudentPicker';
-import { fmtDate, paymentType, personName } from '../../format';
+import { dojoToday, fmtDate, money, paymentMethod, paymentType, personName } from '../../format';
 
 const TYPE_OPTIONS: [string, string][] = [
   ['monthly_tuition', 'Monthly Tuition'],
@@ -104,11 +104,26 @@ function EditRow({
               value={form.payment_method}
               onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
             >
+              {p.payment_method === 'paypal_subscription' && (
+                <option value="paypal_subscription">{paymentMethod('paypal_subscription')}</option>
+              )}
               {Object.entries(METHOD_LABELS).map(([v, l]) => (
                 <option key={v} value={v}>{l}</option>
               ))}
             </select>
           </div>
+          {form.payment_type === 'monthly_tuition' && (
+            <div className="col-auto">
+              <label className="form-label small mb-1">Month Covered</label>
+              <input
+                type="month"
+                name="month_covered"
+                className="form-control form-control-sm"
+                value={form.month_covered}
+                onChange={(e) => setForm({ ...form, month_covered: e.target.value })}
+              />
+            </div>
+          )}
           <div className="col-auto" style={{ width: 110 }}>
             <label className="form-label small mb-1">Amount</label>
             <div className="input-group input-group-sm">
@@ -181,7 +196,7 @@ export default function Payments() {
     return TYPE_OPTIONS.some(([v]) => v === t) ? t : 'monthly_tuition';
   });
   const [method, setMethod] = useState('paypal');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(dojoToday);
   const [txn, setTxn] = useState('');
   const [notes, setNotes] = useState('');
   const [payerName, setPayerName] = useState('');
@@ -293,12 +308,20 @@ export default function Payments() {
     }
   };
 
-  const remove = async (id: number) => {
-    if (!window.confirm('Delete this payment? This cannot be undone.')) return;
+  const remove = async (p: AdminPayment) => {
+    const what = `${personName(p.student_name)} — ${paymentType(p.payment_type)}, ${money(p.amount)}, ${fmtDate(p.payment_date)}`;
+    const refundNote = p.payment_method.startsWith('paypal')
+      ? '\n\nThis only removes the record here. It does not refund the PayPal payment.'
+      : '';
+    if (!window.confirm(`Delete this payment? This cannot be undone.\n\n${what}${refundNote}`)) return;
+    setFormError('');
+    setDupWarning('');
     try {
-      await apiPost('/admin/payments.php', { action: 'delete', id });
+      await apiPost('/admin/payments.php', { action: 'delete', id: p.id });
+      setMsg('Payment deleted.');
       load();
     } catch (err: unknown) {
+      setMsg('');
       setFormError(err instanceof ApiError ? err.message : 'Could not delete the payment.');
     }
   };
@@ -604,7 +627,7 @@ export default function Payments() {
               <p className="p-3 text-muted">No payments match the filter.</p>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table id="paymentsTable" className={`table table-sm table-hover mb-0${editing ? ' editing' : ''}`}>
+                <table id="paymentsTable" className={`table table-sm table-hover mb-0${editing ? ' editing' : ''}`} style={{ minWidth: 960 }}>
                   <thead className="table-light">
                     <tr>
                       <th className="col-action" />
@@ -617,7 +640,7 @@ export default function Payments() {
                       <th>By</th>
                       <th>Amount</th>
                       <th className="edit-col" />
-                      <th className="delete-col" />
+                      <th className="row-delete-col" />
                     </tr>
                   </thead>
                   <tbody>
@@ -627,7 +650,7 @@ export default function Payments() {
                         p={p}
                         editOpen={openEditRows.has(p.id)}
                         onToggleEdit={() => toggleEditRow(p.id)}
-                        onDelete={() => void remove(p.id)}
+                        onDelete={() => void remove(p)}
                         onSave={(form) => saveEdit(p.id, form)}
                         onPrefill={() => prefillPayment(p.student_id, p.student_name)}
                       />
@@ -681,7 +704,7 @@ function PaymentRows({
           {p.payer_name && <div className="text-muted small">paid by {p.payer_name}</div>}
         </td>
         <td>{paymentType(p.payment_type)}</td>
-        <td>{METHOD_LABELS[p.payment_method] ?? p.payment_method}</td>
+        <td>{paymentMethod(p.payment_method)}</td>
         <td>{p.transaction_id ?? '—'}</td>
         <td>
           <TruncatedText text={p.notes} />
@@ -701,8 +724,14 @@ function PaymentRows({
             Edit
           </button>
         </td>
-        <td className="delete-col">
-          <button type="button" className="btn btn-sm btn-outline-danger py-0" onClick={onDelete}>
+        <td className="row-delete-col">
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-danger py-0 px-2"
+            title="Delete payment"
+            aria-label="Delete payment"
+            onClick={onDelete}
+          >
             ✕
           </button>
         </td>

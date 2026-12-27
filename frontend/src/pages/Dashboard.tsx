@@ -9,7 +9,7 @@ import type { StudentDashboard, StudentProfile } from '../api/types';
 import { hwIndexUrl, TEST_INFO_URL } from '../belt';
 import AttendanceChart from '../components/AttendanceChart';
 import ProfileCard from '../components/ProfileCard';
-import { ExtIcon, FamilyTabs, PageState, ScoreBadge } from '../components/shared';
+import { ExtIcon, FamilyTabs, PageState, ScoreBadge, TestDetails } from '../components/shared';
 import { fmtDate, fmtMonth, money, paymentType, personName } from '../format';
 import { useSession } from '../SessionContext';
 
@@ -348,7 +348,10 @@ export default function Dashboard() {
                           {data.recent_belt_tests.map((t, i) => (
                             <tr key={`${t.test_date}-${i}`}>
                               <td>{fmtDate(t.test_date)}</td>
-                              <td>{t.kyu_dan}</td>
+                              <td>
+                                {t.kyu_dan}
+                                <TestDetails katas={t.katas} />
+                              </td>
                               <td><ScoreBadge result={t.result} score={t.score === null ? null : Number(t.score)} /></td>
                               <td>
                                 {Number(t.fee_paid)

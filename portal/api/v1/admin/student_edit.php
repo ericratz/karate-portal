@@ -10,6 +10,13 @@
 //     linked-user name/email sync), and audit entries.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/belt_helpers.php';
+require_once __DIR__ . '/../../../includes/kata.php';
+require_once __DIR__ . '/../../../includes/registration_status.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
+require_once __DIR__ . '/../../../includes/attendance.php';
+require_once __DIR__ . '/../../../includes/auto_inactive.php';
+require_once __DIR__ . '/../../../includes/subscriptions.php';
 
 api_require_role('admin');
 
@@ -18,19 +25,19 @@ $PAY_TYPES     = ['monthly_tuition', 'registration', 'belt_test', 'slc_training'
 $PAY_METHODS   = ['paypal', 'cash', 'check', 'mail'];
 $ACCOUNT_TYPES = ['guest', 'student', 'parent', 'instructor'];
 
-function next_cert_number(): string {
-    $last = db()->query('SELECT cert_number FROM student_ranks WHERE cert_number IS NOT NULL ORDER BY CAST(SUBSTRING(cert_number,6) AS UNSIGNED) DESC LIMIT 1')->fetchColumn();
-    return sprintf('SKSD-%04d', $last ? (int)substr($last, 5) + 1 : 1000);
+/** One of this student's payments, or null — read before it is changed. */
+function own_payment(int $payment_id, int $student_id): ?array {
+    $stmt = db()->prepare('SELECT payment_type, payment_method, amount FROM payments WHERE id=? AND student_id=?');
+    $stmt->execute([$payment_id, $student_id]);
+    return $stmt->fetch() ?: null;
 }
 
-// If no registration payment remains, revert student back to guest
-function sync_registration_status(int $student_id): void {
-    $stmt = db()->prepare("SELECT COUNT(*) FROM payments WHERE student_id=? AND payment_type='registration'");
-    $stmt->execute([$student_id]);
-    if (!(int)$stmt->fetchColumn()) {
-        db()->prepare("UPDATE students SET student_type='guest' WHERE id=? AND student_type='student'")
-             ->execute([$student_id]);
-    }
+/** Record a donation from the student's payment card; donations have their own table. */
+function add_donation(int $student_id, float $amount, string $method, string $date): void {
+    db()->prepare(
+        'INSERT INTO donations (student_id, amount, payment_method, payment_date, recorded_by) VALUES (?,?,?,?,?)'
+    )->execute([$student_id, $amount, $method, $date, current_user_id()]);
+    audit('record_donation', 'donation', (int)db()->lastInsertId(), "amount=$amount");
 }
 
 function require_student(int $id): array {
@@ -70,7 +77,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             trim(api_str($input, 'ec_phone')),
             trim(api_str($input, 'street_address')) ?: null,
             trim(api_str($input, 'city_state_zip')) ?: null,
-            api_str($input, 'registration_date', date('Y-m-d')),
+            api_date($input, 'registration_date', date('Y-m-d')),
             $s_type,
             trim(api_str($input, 'medical_note')) ?: null,
             trim(api_str($input, 'uniform_size')) ?: null,
@@ -80,29 +87,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 
     if (!$id) api_error('Missing student id', 422);
-    require_student($id);
+    $student = require_student($id);
 
     switch ($action) {
         case 'update_attendance':
-            $present_raw = $input['att_present'] ?? [];
-            $present_ids = array_map('intval', is_array($present_raw) ? $present_raw : []);
-            $all_sessions = db()->query('SELECT id FROM class_sessions')->fetchAll(PDO::FETCH_COLUMN);
-            $upsert = db()->prepare(
-                'INSERT INTO attendance (student_id, session_id, present, recorded_by)
-                 VALUES (?,?,?,?)
-                 ON DUPLICATE KEY UPDATE present=VALUES(present), recorded_by=VALUES(recorded_by)'
-            );
-            foreach ($all_sessions as $sid) {
-                $upsert->execute([$id, (int)$sid, in_array((int)$sid, $present_ids, true) ? 1 : 0, current_user_id()]);
-            }
+            $shown = array_key_exists('att_shown', $input) ? api_int_list($input, 'att_shown') : null;
+            db()->beginTransaction();
+            save_student_attendance($id, api_int_list($input, 'att_present'), $shown, current_user_id());
             // An empty class (nobody present) isn't worth keeping a record of
-            if (!empty($all_sessions)) {
-                $placeholders = implode(',', array_fill(0, count($all_sessions), '?'));
-                db()->prepare(
-                    "DELETE FROM class_sessions WHERE id IN ($placeholders)
-                     AND id NOT IN (SELECT DISTINCT session_id FROM attendance WHERE present = 1)"
-                )->execute($all_sessions);
-            }
+            db()->exec('DELETE FROM class_sessions WHERE id NOT IN (SELECT session_id FROM attendance WHERE present = 1)');
+            db()->commit();
             audit('update_attendance', 'student', $id);
             api_respond(['saved' => true]);
 
@@ -140,7 +134,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         case 'edit_waiver':
             $wid    = api_int($input, 'waiver_id');
             $type   = api_str($input, 'waiver_type');
-            $date   = api_str($input, 'granted_date', date('Y-m-d'));
+            $date   = api_date($input, 'granted_date', date('Y-m-d'));
             $reason = trim(api_str($input, 'reason'));
             if ($wid && in_array($type, $WAIVER_TYPES, true)) {
                 db()->prepare(
@@ -153,7 +147,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         case 'add_waiver':
             $type   = api_str($input, 'waiver_type');
             $reason = trim(api_str($input, 'reason'));
-            $date   = api_str($input, 'granted_date', date('Y-m-d'));
+            $date   = api_date($input, 'granted_date', date('Y-m-d'));
             if (in_array($type, $WAIVER_TYPES, true)) {
                 db()->prepare(
                     'INSERT INTO payment_waivers (student_id, waiver_type, reason, granted_by, granted_date)
@@ -165,9 +159,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
         case 'delete_payment':
             $pid = api_int($input, 'payment_id');
+            $old = own_payment($pid, $id);
             db()->prepare('DELETE FROM payments WHERE id=? AND student_id=?')->execute([$pid, $id]);
-            audit('delete_payment', 'payment', $pid);
-            sync_registration_status($id);
+            if ($old) {
+                audit('delete_payment', 'payment', $pid,
+                    "student_id=$id type={$old['payment_type']} amount={$old['amount']}");
+                sync_registration_status($id, (string)$old['payment_type']);
+            }
             api_respond(['saved' => true]);
 
         case 'edit_payment':
@@ -176,17 +174,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $pay_type   = api_str($input, 'payment_type', 'monthly_tuition');
             $pay_method = api_str($input, 'payment_method', 'cash');
             $amount     = (float)api_str($input, 'amount', '0');
-            if ($amount > 0 && in_array($pay_type, $PAY_TYPES, true) && in_array($pay_method, $PAY_METHODS, true)) {
-                db()->prepare(
-                    'UPDATE payments SET payment_date=?, payment_type=?, payment_method=?, amount=? WHERE id=? AND student_id=?'
-                )->execute([$pay_date, $pay_type, $pay_method, $amount, $pid, $id]);
-                audit('edit_payment', 'payment', $pid, "amount=$amount type=$pay_type");
-                if ($pay_type === 'registration') {
-                    db()->prepare("UPDATE students SET student_type='student' WHERE id=? AND student_type='guest'")
-                         ->execute([$id]);
-                }
-                sync_registration_status($id);
+            $old        = own_payment($pid, $id);
+            if (!$old) api_error('Payment not found', 404);
+            // An auto-pay charge keeps its method, which cannot be picked by hand
+            if ($amount <= 0 || !in_array($pay_type, $PAY_TYPES, true) || !valid_date(substr($pay_date, 0, 10))
+                || ($pay_method !== $old['payment_method'] && !in_array($pay_method, $PAY_METHODS, true))) {
+                api_error('Please enter a valid date, type, method, and amount.', 422);
             }
+            db()->beginTransaction();
+            if ($pay_type === 'donation') {
+                add_donation($id, $amount, in_array($pay_method, $PAY_METHODS, true) ? $pay_method : 'paypal', $pay_date);
+                db()->prepare('DELETE FROM payments WHERE id=? AND student_id=?')->execute([$pid, $id]);
+            } else {
+                db()->prepare(
+                    "UPDATE payments SET payment_date=?, payment_type=?, payment_method=?, amount=?,
+                     month_covered = IF(? = 'monthly_tuition', month_covered, NULL) WHERE id=? AND student_id=?"
+                )->execute([$pay_date, $pay_type, $pay_method, $amount, $pay_type, $pid, $id]);
+            }
+            audit('edit_payment', 'payment', $pid, "amount=$amount type=$pay_type");
+            sync_registration_status($id, (string)$old['payment_type'], $pay_type);
+            db()->commit();
             api_respond(['saved' => true]);
 
         case 'add_payment':
@@ -195,7 +202,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $pay_method = api_str($input, 'payment_method', 'cash');
             $amount     = (float)api_str($input, 'amount', '0');
             $dup_count  = 0;
-            if ($amount > 0) {
+            if ($amount <= 0 || !in_array($pay_type, $PAY_TYPES, true) || !in_array($pay_method, $PAY_METHODS, true)
+                || !valid_date(substr($pay_date, 0, 10))) {
+                api_error('Please enter a valid date, type, method, and amount.', 422);
+            }
+            if ($pay_type === 'donation') {
+                add_donation($id, $amount, $pay_method, $pay_date);
+            } else {
                 // Duplicate check (warning only, never blocks): tuition already
                 // recorded covering the same month?
                 if ($pay_type === 'monthly_tuition') {
@@ -215,10 +228,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 )->execute([$id, $pay_date, $pay_type, $pay_method, $amount, current_user_id()]);
                 audit('add_payment', 'student', $id, "amount=$amount type=$pay_type");
                 // Auto-promote guest → student when registration fee is recorded
-                if ($pay_type === 'registration') {
-                    db()->prepare("UPDATE students SET student_type='student' WHERE id=? AND student_type='guest'")
-                         ->execute([$id]);
-                }
+                sync_registration_status($id, $pay_type, $pay_type);
             }
             api_respond(['saved' => true, 'dup_count' => $dup_count > 0 ? $dup_count + 1 : 0]);
 
@@ -228,10 +238,33 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $del_row = $uid_stmt->fetch();
             $linked_uid = $del_row['user_id'] ?? null;
             $del_name = ($del_row['first_name'] ?? '') . ' ' . ($del_row['last_name'] ?? '');
+            if ($linked_uid && (int)$linked_uid === current_user_id()) {
+                api_error('You cannot delete your own profile.', 422);
+            }
+            // Payments are the dojo's income records, and PayPal keeps charging
+            // an auto-pay nobody has a record of — so neither may be deleted along.
+            $keep = 'Set Active Status to "Set Inactive" instead: that keeps the records and takes them off the active roster.';
+            $pay_q = db()->prepare('SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM payments WHERE student_id = ?');
+            $pay_q->execute([$id]);
+            [$pay_count, $pay_total] = $pay_q->fetch(PDO::FETCH_NUM);
+            try {
+                settle_pending_subscriptions($id);
+            } catch (RuntimeException $e) {
+                api_error('This person started setting up auto-pay, and PayPal could not be reached to check on it. Please try again.', 502);
+            }
+            if (student_subscription_ids($id, 'active', 'suspended')) {
+                api_error("This person has monthly auto-pay, and PayPal would keep charging them. Cancel the auto-pay first. $keep", 409);
+            }
+            if ((int)$pay_count > 0) {
+                api_error(sprintf('This person has %d payment%s on record ($%s), which would disappear from your income totals. %s',
+                    $pay_count, (int)$pay_count === 1 ? '' : 's', number_format((float)$pay_total, 2), $keep), 409);
+            }
+            db()->beginTransaction();
             db()->prepare('DELETE FROM students WHERE id = ?')->execute([$id]);
             if ($linked_uid) {
                 db()->prepare('DELETE FROM users WHERE id = ?')->execute([$linked_uid]);
             }
+            db()->commit();
             audit('delete_student', 'student', $id, trim($del_name));
             api_respond(['deleted' => true]);
 
@@ -239,21 +272,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $first = trim(api_str($input, 'first_name'));
             $last  = trim(api_str($input, 'last_name'));
             if (!$first || !$last) api_error('First and last name are required.', 422);
+            // Anything unrecognised leaves the type as it is, never down to guest
             $s_type = in_array(api_str($input, 'account_type'), $ACCOUNT_TYPES, true)
-                ? api_str($input, 'account_type') : 'guest';
+                ? api_str($input, 'account_type') : (string)$student['student_type'];
             $ao_raw = api_str($input, 'active_override', 'auto');
             $active_override = $ao_raw === '1' ? 1 : ($ao_raw === '0' ? 0 : null);
             if ($active_override === 1) { $active = 1; }
             elseif ($active_override === 0) { $active = 0; }
-            else {
-                $chk = db()->prepare(
-                    'SELECT COUNT(*) FROM attendance a JOIN class_sessions cs ON cs.id=a.session_id
-                     WHERE a.student_id=? AND a.present=1
-                       AND cs.session_date >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)'
-                );
-                $chk->execute([$id]);
-                $active = (int)$chk->fetchColumn() > 0 ? 1 : 0;
-            }
+            else { $active = student_recently_active($id) ? 1 : 0; }
             $email = trim(api_str($input, 'email'));
             db()->prepare(
                 'UPDATE students SET first_name=?, last_name=?, date_of_birth=?, phone=?, email=?,
@@ -272,18 +298,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 trim(api_str($input, 'ec_phone')),
                 trim(api_str($input, 'street_address')) ?: null,
                 trim(api_str($input, 'city_state_zip')) ?: null,
-                api_str($input, 'registration_date', date('Y-m-d')),
+                api_date($input, 'registration_date', (string)$student['registration_date']),
                 $s_type,
                 trim(api_str($input, 'medical_note')) ?: null,
                 trim(api_str($input, 'uniform_size')) ?: null,
                 trim(api_str($input, 'belt_size')) ?: null,
                 $active, $active_override, $id,
             ]);
-            $uid_q = db()->prepare('SELECT user_id FROM students WHERE id=?');
-            $uid_q->execute([$id]);
-            if ($lu = $uid_q->fetchColumn()) {
-                db()->prepare('UPDATE users SET first_name=?, last_name=?, email=? WHERE id=?')
-                     ->execute([$first, $last, $email ?: null, $lu]);
+            if ($student['user_id']) {
+                sync_login_identity((int)$student['user_id'], $first, $last, $email);
             }
             audit('update_student', 'student', $id);
             api_respond(['saved' => true]);
@@ -291,15 +314,41 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         case 'update_ranks':
             $updates = $input['rank_updates'] ?? [];
             if (is_array($updates) && !empty($updates)) {
-                $upd = db()->prepare('UPDATE student_ranks SET rank_id=?, achieved_date=? WHERE id=? AND student_id=?');
+                $rank_ids = [];
                 foreach ($updates as $u) {
-                    if (!is_array($u)) continue;
-                    $upd->execute([
-                        (int)($u['rank_id'] ?? 0),
-                        (string)($u['achieved_date'] ?? ''),
-                        (int)($u['sr_id'] ?? 0),
-                        $id,
-                    ]);
+                    if (!is_array($u)) api_error('Invalid rank.', 422);
+                    if (!valid_date(api_str($u, 'achieved_date'))) api_error('Every rank needs a date.', 422);
+                    $rank_ids[] = api_int($u, 'rank_id');
+                }
+                if (count($rank_ids) !== count(array_unique($rank_ids))) {
+                    api_error('The same rank is listed twice.', 422);
+                }
+                // Take the rows out of the way first, so two ranks can swap
+                // places without briefly breaking one-row-per-rank. rank_id is a
+                // foreign key, so they cannot simply be parked on a dummy value.
+                db()->beginTransaction();
+                try {
+                    $get = db()->prepare('SELECT * FROM student_ranks WHERE id=? AND student_id=? FOR UPDATE');
+                    $rows = [];
+                    foreach ($updates as $u) {
+                        $get->execute([api_int($u, 'sr_id'), $id]);
+                        if ($row = $get->fetch()) {
+                            $rows[] = ['rank_id' => api_int($u, 'rank_id'), 'achieved_date' => api_str($u, 'achieved_date')] + $row;
+                        }
+                    }
+                    $del = db()->prepare('DELETE FROM student_ranks WHERE id=?');
+                    foreach ($rows as $row) $del->execute([$row['id']]);
+                    $ins = db()->prepare(
+                        'INSERT INTO student_ranks (id, student_id, rank_id, achieved_date, notes, cert_number) VALUES (?,?,?,?,?,?)'
+                    );
+                    foreach ($rows as $row) {
+                        $ins->execute([$row['id'], $id, $row['rank_id'], $row['achieved_date'], $row['notes'], $row['cert_number']]);
+                    }
+                    db()->commit();
+                } catch (PDOException $e) {
+                    db()->rollBack();
+                    if ($e->getCode() == 23000) api_error('This student already has that rank.', 422);
+                    throw $e;
                 }
             }
             audit('update_student', 'student', $id);
@@ -308,11 +357,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         case 'add_rank':
             $new_rank_id   = api_int($input, 'new_rank_id');
             $new_rank_date = trim(api_str($input, 'new_rank_date')) ?: date('Y-m-d');
-            if ($new_rank_id) {
-                db()->prepare('INSERT INTO student_ranks (student_id, rank_id, achieved_date, cert_number) VALUES (?,?,?,?)')
-                     ->execute([$id, $new_rank_id, $new_rank_date, next_cert_number()]);
-                audit('update_student', 'student', $id);
+            if (!$new_rank_id || !valid_date($new_rank_date)) api_error('Please choose a rank and a date.', 422);
+            $has = db()->prepare('SELECT 1 FROM student_ranks WHERE student_id=? AND rank_id=?');
+            $has->execute([$id, $new_rank_id]);
+            if ($has->fetchColumn()) {
+                api_error('This student already has that rank. Use Edit to change its date.', 422);
             }
+            db()->beginTransaction();
+            db()->prepare('INSERT INTO student_ranks (student_id, rank_id, achieved_date, cert_number) VALUES (?,?,?,?)')
+                 ->execute([$id, $new_rank_id, $new_rank_date, next_cert_number()]);
+            db()->commit();
+            audit('update_student', 'student', $id);
             api_respond(['saved' => true]);
 
         case 'delete_rank':
@@ -327,18 +382,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $bt_id = api_int($input, 'bt_id');
             if ($bt_id) {
                 // Capture rank info before deleting so we can clean up student_ranks
-                $bt_info_q = db()->prepare('SELECT rank_testing_for, belt_awarded FROM belt_tests WHERE id=? AND student_id=?');
+                $bt_info_q = db()->prepare('SELECT rank_testing_for, belt_awarded, test_date FROM belt_tests WHERE id=? AND student_id=?');
                 $bt_info_q->execute([$bt_id, $id]);
                 $bt_info = $bt_info_q->fetch();
                 db()->prepare('DELETE FROM belt_tests WHERE id=? AND student_id=?')->execute([$bt_id, $id]);
                 if ($bt_info && $bt_info['belt_awarded']) {
-                    // Remove rank record if no other passing test remains for this rank
-                    $other = db()->prepare('SELECT COUNT(*) FROM belt_tests WHERE student_id=? AND rank_testing_for=? AND belt_awarded=1');
-                    $other->execute([$id, $bt_info['rank_testing_for']]);
-                    if ((int)$other->fetchColumn() === 0) {
-                        db()->prepare('DELETE FROM student_ranks WHERE student_id=? AND rank_id=?')
-                             ->execute([$id, $bt_info['rank_testing_for']]);
-                    }
+                    revoke_test_rank($id, (int)$bt_info['rank_testing_for'], (string)$bt_info['test_date']);
                 }
                 audit('delete_belt_test', 'student', $id);
             }
@@ -407,7 +456,7 @@ $attendance = $att_stmt->fetchAll();
 
 $bt_stmt = db()->prepare(
     'SELECT bt.id, bt.test_date, bt.result, bt.score, bt.fee_paid, bt.belt_awarded,
-            bt.rank_testing_for, r.kyu_dan
+            bt.rank_testing_for, bt.katas, r.kyu_dan
      FROM belt_tests bt
      JOIN ranks r ON r.id = bt.rank_testing_for
      WHERE bt.student_id = ?
@@ -532,6 +581,7 @@ api_respond([
         'score'     => $bt['score'] !== null ? (int)$bt['score'] : null,
         'fee_paid'  => (bool)$bt['fee_paid'],
         'kyu_dan'   => (string)$bt['kyu_dan'],
+        'katas'     => katas_from_db($bt['katas']),
     ], $belt_tests),
     'ranks' => array_map(fn($r) => [
         'sr_id'         => (int)$r['sr_id'],

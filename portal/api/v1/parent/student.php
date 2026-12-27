@@ -6,6 +6,7 @@
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/family.php';
 require_once __DIR__ . '/../../../includes/belt_helpers.php';
+require_once __DIR__ . '/../../../includes/kata.php';
 
 api_require_method('GET');
 api_require_role('parent', 'student', 'guest', 'instructor', 'admin');
@@ -64,7 +65,7 @@ $pay_q = db()->prepare(
 $pay_q->execute([$student_id]);
 
 $bt_q = db()->prepare(
-    'SELECT bt.test_date, r.kyu_dan, bt.result, bt.score, bt.fee_paid, bt.belt_awarded
+    'SELECT bt.test_date, r.kyu_dan, bt.result, bt.score, bt.fee_paid, bt.belt_awarded, bt.katas
      FROM belt_tests bt JOIN ranks r ON r.id = bt.rank_testing_for
      WHERE bt.student_id = ? ORDER BY bt.test_date DESC LIMIT 10'
 );
@@ -115,12 +116,10 @@ foreach ($rm_q->fetchAll() as $row) {
 }
 
 $chart = [];
-for ($i = 11; $i >= 0; $i--) {
-    $ts = (int) strtotime("-$i months");
-    $key = date('Y-m', $ts);
+foreach (last_months(12) as $key) {
     $chart[] = [
         'month' => $key,
-        'label' => date('M Y', $ts),
+        'label' => date('M Y', (int) strtotime($key . '-01')),
         'count' => (int)($att_by_month[$key] ?? 0),
         'ranks' => $rank_months[$key] ?? null,
     ];
@@ -138,7 +137,10 @@ api_respond([
     ],
     'recent_attendance' => $att_q->fetchAll(),
     'recent_payments'   => $pay_q->fetchAll(),
-    'recent_belt_tests' => $bt_q->fetchAll(),
+    'recent_belt_tests' => array_map(
+        static fn(array $t): array => ['katas' => katas_from_db($t['katas'])] + $t,
+        $bt_q->fetchAll()
+    ),
     'rank_history'      => $rh_q->fetchAll(),
     'active_waivers'    => array_map(
         static fn(array $w): string => (string)$w['waiver_type'],

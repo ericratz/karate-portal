@@ -2,17 +2,18 @@
 // /api/v1/admin/resolve_link.php — the "Needs Manual Linking" resolution page.
 // GET ?lr_id=N: the unresolved needs_linking request (user + auto-created
 //     duplicate record) plus the unlinked candidate student records.
-// POST {lr_id, real_student_id}: link the user to the real record, delete the
-//     auto-created guest duplicate, resolve the alert — same transaction and
-//     audit as the old admin/resolve_link.php.
+// POST {lr_id, real_student_id}: link the user to the real record, merge the
+//     auto-created duplicate into it (signed waiver, payments and all), and
+//     resolve the alert, in one transaction.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
 
 api_require_role('admin');
 
 function load_link_request(int $lr_id): array {
     $lr_stmt = db()->prepare(
-        'SELECT lr.id, lr.created_at, lr.student_id,
+        'SELECT lr.id, lr.created_at, lr.student_id, lr.claimed_student_id,
                 u.id AS user_id, u.username, u.is_admin,
                 u.first_name AS u_first, u.last_name AS u_last,
                 u.email AS u_email, u.date_of_birth AS u_dob,
@@ -55,28 +56,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             throw new Exception('That student record is no longer available — it may have already been linked.');
         }
 
-        db()->prepare('UPDATE students SET user_id = ? WHERE id = ?')
-             ->execute([$lr['user_id'], $real_student_id]);
-
-        // Delete the auto-created duplicate guest record (if different from real)
-        if ($lr['dup_id'] && (int)$lr['dup_id'] !== $real_student_id) {
-            db()->prepare('DELETE FROM students WHERE id = ? AND student_type = \'guest\'')
-                 ->execute([$lr['dup_id']]);
-        }
-
+        $merged = link_user_to_student((int)$lr['user_id'], $real_student_id);
         db()->prepare(
             'UPDATE link_requests SET resolved = 1, resolved_at = NOW(), resolved_by = ? WHERE id = ?'
         )->execute([current_user_id(), $lr_id]);
 
         db()->commit();
         audit('resolve_link', 'link_requests', $lr_id,
-              "user={$lr['user_id']} linked_to=student:$real_student_id dup_deleted={$lr['dup_id']}");
+              "user={$lr['user_id']} linked_to=student:$real_student_id merged=" . ($merged ?? 'none'));
 
         api_respond(['linked' => true]);
     } catch (Exception $e) {
         db()->rollBack();
         log_event('error', 'system', 'Link resolution failed', ['message' => $e->getMessage()]);
-        api_error($e->getMessage(), 422);
+        api_error($e instanceof PDOException ? 'Linking failed — no changes were made.' : $e->getMessage(), 422);
     }
 }
 
@@ -105,6 +98,8 @@ api_respond([
         'user_name'  => trim(($lr['u_first'] ?? '') . ' ' . ($lr['u_last'] ?? '')),
         'user_email' => $lr['u_email'] ?? null,
         'user_dob'   => $lr['u_dob'] ?? null,
+        // The instructor record they said was theirs, if any
+        'claimed_student_id' => $lr['claimed_student_id'] !== null ? (int)$lr['claimed_student_id'] : null,
         'duplicate'  => $lr['dup_id'] !== null ? [
             'id'            => (int)$lr['dup_id'],
             'name'          => trim(($lr['s_first'] ?? '') . ' ' . ($lr['s_last'] ?? '')),

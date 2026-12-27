@@ -14,10 +14,13 @@ require_once __DIR__ . '/db.php';
 /**
  * Selectable instructors: roster people typed instructor/admin, plus any admin
  * login that has no roster record (so the owner account still appears). Admin
- * logins first, then roster people by name.
+ * logins first, then roster people by name. Anybody in $also_keys is listed as
+ * well: whoever taught an old class must stay visible on its sheet even after
+ * going inactive.
+ * @param list<string> $also_keys
  * @return list<array{key:string,name:string}>
  */
-function instructor_options(): array {
+function instructor_options(array $also_keys = []): array {
     $admins = db()->query(
         "SELECT CONCAT('u:', u.id) AS k,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username) AS name
@@ -33,13 +36,27 @@ function instructor_options(): array {
          WHERE active = 1 AND student_type IN ('instructor','admin')
          ORDER BY name"
     )->fetchAll();
-    return array_values(array_map(
+    $options = array_values(array_map(
         static fn($r) => ['key' => (string)$r['k'], 'name' => (string)$r['name']],
         array_merge($admins, $roster)
     ));
+
+    $missing = parse_instructor_keys(array_diff($also_keys, array_column($options, 'key')));
+    foreach (['s' => 'SELECT first_name, last_name, NULL AS username FROM students WHERE id = ?',
+              'u' => 'SELECT first_name, last_name, username FROM users WHERE id = ?'] as $kind => $sql) {
+        $stmt = db()->prepare($sql);
+        foreach ($missing[$kind] as $id) {
+            $stmt->execute([$id]);
+            $row = $stmt->fetch();
+            if (!$row) continue;
+            $name = trim($row['first_name'] . ' ' . $row['last_name']);
+            $options[] = ['key' => "$kind:$id", 'name' => $name !== '' ? $name : (string)($row['username'] ?? "#$id")];
+        }
+    }
+    return $options;
 }
 
-/** Split instructor keys into student ids and user ids. @param list<mixed> $keys @return array{s:list<int>,u:list<int>} */
+/** Split instructor keys into student ids and user ids. @param array<array-key,mixed> $keys @return array{s:list<int>,u:list<int>} */
 function parse_instructor_keys(array $keys): array {
     $s = [];
     $u = [];
@@ -53,13 +70,15 @@ function parse_instructor_keys(array $keys): array {
 /**
  * Reduce caller-supplied keys to the ones that name a real, active instructor —
  * a roster person typed instructor/admin, or an active admin login. Stops a
- * tampered request from attaching arbitrary people to a session.
+ * tampered request from attaching arbitrary people to a session. Anybody in
+ * $recorded (already down as having taught this class) may stay.
  * @param array<array-key,mixed> $keys
+ * @param list<string> $recorded
  * @return list<string>
  */
-function filter_instructor_keys(array $keys): array {
-    $p    = parse_instructor_keys($keys);
-    $keep = [];
+function filter_instructor_keys(array $keys, array $recorded = []): array {
+    $keep = array_values(array_unique(array_intersect($recorded, array_filter($keys, 'is_string'))));
+    $p    = parse_instructor_keys(array_filter($keys, static fn($k) => !in_array($k, $keep, true)));
     if ($p['s']) {
         $ph   = implode(',', array_fill(0, count($p['s']), '?'));
         $stmt = db()->prepare(

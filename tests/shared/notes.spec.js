@@ -45,7 +45,8 @@ test.describe('admin notes', () => {
         await expect(page.locator('body')).toContainText(text);
         await page.click('#editToggle');
         page.once('dialog', d => d.accept());
-        await page.locator('.delete-btn button').first().click();
+        // Its own entry, not the first: other specs add notes to this student too
+        await page.locator('.border-bottom', { hasText: text }).locator('.delete-btn button').click();
         await page.waitForLoadState('domcontentloaded');
         await expect(page.locator('body')).not.toContainText(text);
     });

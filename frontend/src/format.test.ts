@@ -3,7 +3,9 @@
 // pages they replaced.
 
 import { describe, expect, it } from 'vitest';
-import { fmtDate, fmtDateLong, fmtMonth, fmtPhone, money, paymentType, personName } from './format';
+import {
+  dojoToday, fmtDate, fmtDateLong, fmtMonth, fmtPhone, money, paymentMethod, paymentType, personName,
+} from './format';
 
 describe('personName (PHP hn)', () => {
   it('capitalizes each word', () => {
@@ -64,5 +66,21 @@ describe('fmtPhone (PHP fmt_phone)', () => {
   });
   it('passes non-10-digit strings through', () => {
     expect(fmtPhone('12345')).toBe('12345');
+  });
+});
+
+describe('dojoToday', () => {
+  it('is still today in Utah when London is already on tomorrow', () => {
+    expect(dojoToday(new Date('2026-12-01T03:30:00Z'))).toBe('2026-11-30');
+    expect(dojoToday(new Date('2026-07-01T05:59:00Z'))).toBe('2026-06-30');
+    expect(dojoToday(new Date('2026-07-01T06:01:00Z'))).toBe('2026-07-01');
+  });
+});
+
+describe('paymentMethod', () => {
+  it('names auto-pay charges and passes unknown methods through', () => {
+    expect(paymentMethod('paypal_subscription')).toBe('PayPal auto-pay');
+    expect(paymentMethod('cash')).toBe('Cash');
+    expect(paymentMethod('barter')).toBe('barter');
   });
 });

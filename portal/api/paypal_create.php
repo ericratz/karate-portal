@@ -3,7 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/config.php';
 require_once __DIR__ . '/../includes/family.php';
-require_once __DIR__ . '/../includes/paypal.php';
+require_once __DIR__ . '/../includes/paypal_items.php';
 require_login();
 
 header('Content-Type: application/json');
@@ -23,57 +23,36 @@ if (!isset($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $cs
 }
 
 $input = json_decode((string) file_get_contents('php://input'), true);
-$items = $input['items'] ?? [];
-$total = (float)($input['total'] ?? 0);
-$note  = $input['note'] ?? '';
+$input = is_array($input) ? $input : [];
+$total = is_numeric($input['total'] ?? null) ? (float)$input['total'] : 0.0;
+$note  = is_string($input['note'] ?? null) ? mb_substr(trim($input['note']), 0, 255) : '';
 
-// Determine the student this payment is for.
-// Parents may specify a student_id from their family; everyone else uses their own record.
-$role             = $_SESSION['role'] ?? 'student';
-$input_student_id = (int)($input['student_id'] ?? 0);
-
-if (in_array($role, ['parent', 'instructor'], true) && $input_student_id) {
-    if (!family_can_access((int)current_user_id(), $input_student_id)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Student not linked to your account']);
-        exit;
-    }
-    $validated_student_id = $input_student_id;
-} else {
-    // Student / instructor / admin — use their own linked student record
-    $stmt = db()->prepare('SELECT id FROM students WHERE user_id = ?');
-    $stmt->execute([current_user_id()]);
-    $row = $stmt->fetch();
-    if (!$row) {
-        http_response_code(403);
-        echo json_encode(['error' => 'No student profile linked to this account']);
-        exit;
-    }
-    $validated_student_id = (int)$row['id'];
+// Who the payment is for: the person chosen on the Pay page, who must be the
+// payer or somebody in their family, whatever kind of account the payer has.
+$own = family_own_student((int)current_user_id());
+if ($own === null) {
+    http_response_code(403);
+    echo json_encode(['error' => 'No student profile linked to this account']);
+    exit;
 }
-
-if (empty($items) || $total <= 0) {
-    http_response_code(400);
-    echo json_encode(['error' => 'No items selected']);
+$student_id = is_scalar($input['student_id'] ?? null) ? (int)$input['student_id'] : 0;
+$student_id = $student_id ?: (int)$own['id'];
+if (!family_can_access((int)current_user_id(), $student_id)) {
+    http_response_code(403);
+    echo json_encode(['error' => 'Student not linked to your account']);
     exit;
 }
 
-// Validate total server-side — client cannot manipulate amounts
-$valid_types       = ['monthly_tuition','registration','belt_test','slc_training','seminar','other','donation'];
-$user_priced_types = ['other', 'donation'];
-$server_total = 0.0;
-foreach ($items as $item) {
-    if (!in_array($item['type'], $valid_types, true)) {
-        http_response_code(400);
-        echo json_encode(['error' => 'Invalid payment type']);
-        exit;
-    }
-    $server_total += in_array($item['type'], $user_priced_types, true)
-        ? (float)$item['amount']
-        : fee_for_type($item['type']);
+try {
+    $items = paypal_clean_items($input['items'] ?? null);
+} catch (InvalidArgumentException $e) {
+    http_response_code(400);
+    echo json_encode(['error' => $e->getMessage()]);
+    exit;
 }
-$server_total = round($server_total, 2);
 
+// The browser's total is only a cross-check — the prices are the server's
+$server_total = paypal_items_total($items);
 if (abs($server_total - $total) > 0.01) {
     http_response_code(400);
     echo json_encode(['error' => 'Amount mismatch']);
@@ -83,7 +62,7 @@ if (abs($server_total - $total) > 0.01) {
 $labels = array_map(function($i) {
     if ($i['type'] === 'other')    return $i['reason'] ?? 'Other';
     if ($i['type'] === 'donation') return 'Donation';
-    return ucwords(str_replace('_', ' ', (string)$i['type']));
+    return ucwords(str_replace('_', ' ', $i['type']));
 }, $items);
 $description = 'Shotokan Karate — ' . implode(', ', $labels);
 
@@ -96,7 +75,7 @@ try {
         'total'      => $server_total,
         'note'       => $note,
         'user_id'    => current_user_id(),
-        'student_id' => $validated_student_id,
+        'student_id' => $student_id,
     ];
 
     echo json_encode(['id' => $order_id]);

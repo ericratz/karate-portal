@@ -5,7 +5,7 @@ import { useParams } from 'react-router-dom';
 import { apiGet, ApiError } from '../api/client';
 import type { BeltTestHistory } from '../api/types';
 import { fmtDate } from '../format';
-import { PageState, ScoreBadge, SubPageHeading } from '../components/shared';
+import { PageState, ScoreBadge, SubPageHeading, TestDetails } from '../components/shared';
 
 export default function BeltTests() {
   const { id } = useParams();
@@ -77,7 +77,10 @@ export default function BeltTests() {
                     <tr key={`${t.test_date}-${i}`}>
                       <td className="text-muted small">{data.tests.length - i}</td>
                       <td>{fmtDate(t.test_date)}</td>
-                      <td>{t.kyu_dan}</td>
+                      <td>
+                        {t.kyu_dan}
+                        <TestDetails katas={t.katas} grader={t.grader_name} />
+                      </td>
                       <td><ScoreBadge result={t.result} score={t.score} /></td>
                       <td>{t.fee_paid ? <span className="text-success">✓</span> : ''}</td>
                       <td>

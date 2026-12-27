@@ -3,7 +3,7 @@
 // search also matches email/phone, a Registration (paid) column, the waiver
 // check links to the waiver document, and the + New Participant button.
 // Rows hide via inline display and the count badges track visible rows —
-// the shared specs assert both.
+// the shared specs assert both. The dropdowns are remembered (rosterFilters.ts).
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -11,19 +11,10 @@ import { apiGet, ApiError } from '../../api/client';
 import type { AdminRosterData, AdminRosterStudent } from '../../api/types';
 import { PageState } from '../../components/shared';
 import { fmtDate, personName } from '../../format';
+import { useRosterFilters } from '../../rosterFilters';
+import type { RosterFilters as Filters } from '../../rosterFilters';
 
 type SortKey = 'first_name' | 'last_name';
-
-interface Filters {
-  q: string;
-  status: string;
-  login: string;
-  rank: string;
-  waiver: string;
-  att: string;
-}
-
-const emptyFilters: Filters = { q: '', status: '', login: '', rank: '', waiver: '', att: '' };
 
 function rowMatches(s: AdminRosterStudent, f: Filters): boolean {
   if (f.q) {
@@ -156,7 +147,7 @@ export default function AdminRoster() {
 
   const [data, setData] = useState<AdminRosterData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const { filters, filtering, set, clear } = useRosterFilters('adminRosterFilters');
 
   useEffect(() => {
     apiGet<AdminRosterData>('/admin/roster.php')
@@ -180,8 +171,6 @@ export default function AdminRoster() {
   }, [data, sort]);
 
   if (!data || !groups || error) return <PageState error={error} loading />;
-
-  const set = (key: keyof Filters) => (value: string) => setFilters((f) => ({ ...f, [key]: value }));
 
   const sections: [string, string, AdminRosterStudent[]][] = [
     ['instructors', 'Instructors', groups.instructors],
@@ -236,6 +225,10 @@ export default function AdminRoster() {
                 value={filters.rank} onChange={(e) => set('rank')(e.target.value)}>
           <option value="">All Ranks</option>
           {data.ranks.map((rk) => <option key={rk} value={rk}>{rk}</option>)}
+          {/* A remembered rank nobody holds any more still has to show as selected */}
+          {filters.rank && !data.ranks.includes(filters.rank) && (
+            <option value={filters.rank}>{filters.rank}</option>
+          )}
         </select>
         <select id="filterWaiver" className="form-select form-select-sm" style={{ width: 150 }}
                 value={filters.waiver} onChange={(e) => set('waiver')(e.target.value)}>
@@ -251,6 +244,11 @@ export default function AdminRoster() {
           <option value="year">This Year</option>
           <option value="never">Never Attended</option>
         </select>
+        {filtering && (
+          <button type="button" id="clearRosterFilters" className="btn btn-filter btn-sm" onClick={clear}>
+            Clear
+          </button>
+        )}
       </div>
 
       {sections.map(([key, label, rows]) => {

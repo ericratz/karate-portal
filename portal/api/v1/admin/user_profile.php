@@ -10,6 +10,7 @@
 //            your own admin flag on save; here the current DB value is kept.
 
 require_once __DIR__ . '/../../../includes/api.php';
+require_once __DIR__ . '/../../../includes/account_link.php';
 
 api_require_role('admin');
 
@@ -49,6 +50,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         if (!$username) {
             api_error('Username is required.', 422);
         }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            api_error('A valid email is required — it is where password resets are sent.', 422);
+        }
         $chk = db()->prepare('SELECT id FROM users WHERE username = ? AND id != ?');
         $chk->execute([$username, $id]);
         if ($chk->fetch()) {
@@ -56,7 +60,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         }
         // Account details live entirely on users — student record is managed separately via student_edit
         db()->prepare('UPDATE users SET username=?, email=?, is_admin=?, first_name=?, last_name=?, date_of_birth=? WHERE id=?')
-             ->execute([$username, $email ?: null, $is_admin, $first_name ?: null, $last_name ?: null, $dob ?: null, $id]);
+             ->execute([$username, $email, $is_admin, $first_name ?: null, $last_name ?: null, $dob ?: null, $id]);
         audit('update_user', 'user', $id);
         api_respond(['saved' => true]);
     }
@@ -89,9 +93,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     if ($action === 'link_student') {
         $sid = api_int($input, 'student_id');
         if (!$sid) api_error('Missing student id', 422);
-        db()->prepare('UPDATE students SET user_id = NULL WHERE user_id = ?')->execute([$id]);
-        db()->prepare('UPDATE students SET user_id = ? WHERE id = ?')->execute([$id, $sid]);
-        audit('link_user', 'user', $id, "student_id=$sid");
+        try {
+            db()->beginTransaction();
+            $merged = link_user_to_student($id, $sid);
+            db()->commit();
+        } catch (RuntimeException $e) {
+            db()->rollBack();
+            log_event('error', 'system', 'Account linking failed', ['message' => $e->getMessage()]);
+            api_error('Linking failed — no changes were made.', 422);
+        }
+        audit('link_user', 'user', $id, "student_id=$sid" . ($merged ? " merged=$merged" : ''));
         api_respond(['saved' => true]);
     }
 

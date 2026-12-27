@@ -11,7 +11,7 @@ import type { AdminExemptionsData } from '../../api/types';
 import { PageState, TruncatedText } from '../../components/shared';
 import StudentPicker from '../../components/StudentPicker';
 import type { StudentPickerHandle } from '../../components/StudentPicker';
-import { fmtDate, personName } from '../../format';
+import { dojoToday, fmtDate, personName } from '../../format';
 
 // Display labels for every value the payment_waivers.waiver_type enum can hold,
 // including 'all' — kept so a legacy row still renders a label instead of the
@@ -46,7 +46,7 @@ export default function Exemptions() {
   const [grantStudent, setGrantStudent] = useState<{ id: number; label: string } | null>(null);
   const [waiverType, setWaiverType] = useState('monthly_tuition');
   const [reason, setReason] = useState('');
-  const [grantedDate, setGrantedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [grantedDate, setGrantedDate] = useState(dojoToday);
   const grantPicker = useRef<StudentPickerHandle>(null);
 
   const load = useCallback(() => {

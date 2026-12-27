@@ -3,6 +3,10 @@
 // Requires PAYPAL_MODE, PAYPAL_CLIENT_ID, PAYPAL_SECRET defined in config.php
 
 function paypal_base_url(): string {
+    // Lets the tests stand in for PayPal. A real environment variable, and only
+    // on a declared development machine — see app_is_dev().
+    $stub = getenv('PAYPAL_API_BASE');
+    if ($stub && app_is_dev()) return $stub;
     return PAYPAL_MODE === 'live'
         ? 'https://api-m.paypal.com'
         : 'https://api-m.sandbox.paypal.com';
@@ -12,19 +16,20 @@ function paypal_base_url(): string {
  * Single choke point for all PayPal HTTP calls: timeouts, transport-error
  * detection, and JSON decoding. Throws RuntimeException on network failure
  * or non-JSON response; HTTP-level errors (4xx/5xx) are returned decoded so
- * callers can inspect PayPal's error payload.
+ * callers can inspect PayPal's error payload. A null body makes it a GET.
  *
  * @param array<int|string, mixed> $extra_curl_opts
  * @return array{status:int, data:array<string, mixed>, raw:string}
  */
-function paypal_request(string $path, string $post_body, array $headers, array $extra_curl_opts = []): array {
+function paypal_request(string $path, ?string $post_body, array $headers, array $extra_curl_opts = []): array {
     $ch = curl_init(paypal_base_url() . $path);
     if ($ch === false) {
         throw new RuntimeException('PayPal request failed: could not initialize cURL');
     }
-    curl_setopt_array($ch, $extra_curl_opts + [
-        CURLOPT_POST           => true,
-        CURLOPT_POSTFIELDS     => $post_body,
+    $method_opts = $post_body === null
+        ? [CURLOPT_HTTPGET => true]
+        : [CURLOPT_POST => true, CURLOPT_POSTFIELDS => $post_body];
+    curl_setopt_array($ch, $extra_curl_opts + $method_opts + [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_HTTPHEADER     => $headers,
         CURLOPT_CONNECTTIMEOUT => 10,
@@ -92,7 +97,8 @@ function paypal_create_order(float $amount, string $description): string {
                 'currency_code' => 'USD',
                 'value'         => number_format($amount, 2, '.', ''),
             ],
-            'description' => $description,
+            // PayPal refuses anything longer
+            'description' => mb_substr($description, 0, 127),
         ]],
     ]);
 
@@ -104,19 +110,32 @@ function paypal_create_order(float $amount, string $description): string {
     return $result['data']['id'];
 }
 
-// Capture an approved PayPal order and return the full response array
+// Capture an approved PayPal order and return the full response array.
+// If the answer gets lost, or says the order was captured already, the order
+// itself is looked up — the money may have moved, and then it must be recorded.
 function paypal_capture_order(string $order_id): array {
-    $token  = paypal_get_token();
-    $result = paypal_request('/v2/checkout/orders/' . $order_id . '/capture', '{}',
-        paypal_json_headers($token));
-    return $result['data'];
+    $token = paypal_get_token();
+    $path  = '/v2/checkout/orders/' . rawurlencode($order_id);
+    try {
+        $result = paypal_request($path . '/capture', '{}', paypal_json_headers($token));
+        if (($result['data']['details'][0]['issue'] ?? '') !== 'ORDER_ALREADY_CAPTURED') {
+            return $result['data'];
+        }
+    } catch (RuntimeException $e) {
+        log_event('warning', 'payment', 'PayPal capture answer lost — checking the order', ['order_id' => $order_id]);
+    }
+    return paypal_request($path, null, paypal_json_headers($token))['data'];
+}
+
+// The single capture inside a capture response, [] if there is none
+function paypal_capture_details(array $capture_response): array {
+    $capture = $capture_response['purchase_units'][0]['payments']['captures'][0] ?? [];
+    return is_array($capture) ? $capture : [];
 }
 
 // Pull the captured amount from a capture response
 function paypal_captured_amount(array $capture_response): float {
-    return (float)(
-        $capture_response['purchase_units'][0]['payments']['captures'][0]['amount']['value'] ?? 0
-    );
+    return (float)(paypal_capture_details($capture_response)['amount']['value'] ?? 0);
 }
 
 // Create a PayPal subscription and return ['id' => ..., 'approve_url' => ...]
@@ -151,15 +170,31 @@ function paypal_create_subscription(string $first_name, string $last_name, strin
     return ['id' => $result['data']['id'], 'approve_url' => $approve_url];
 }
 
+// PayPal's own status for a subscription (APPROVAL_PENDING, APPROVED, ACTIVE,
+// SUSPENDED, CANCELLED, EXPIRED), or '' if PayPal does not know it.
+function paypal_subscription_status(string $subscription_id): string {
+    $token  = paypal_get_token();
+    $result = paypal_request('/v1/billing/subscriptions/' . rawurlencode($subscription_id), null,
+        paypal_json_headers($token));
+    if ($result['status'] === 404) return '';
+    $status = $result['data']['status'] ?? '';
+    if ($result['status'] !== 200 || !is_string($status) || $status === '') {
+        throw new RuntimeException('PayPal did not report the subscription status');
+    }
+    return $status;
+}
+
 // Cancel an active subscription — throws if PayPal did not accept the cancel,
 // so callers never mark a subscription cancelled while PayPal keeps charging.
+// One already ended on PayPal's side counts as cancelled.
 function paypal_cancel_subscription(string $subscription_id): void {
     $token  = paypal_get_token();
-    $result = paypal_request('/v1/billing/subscriptions/' . $subscription_id . '/cancel',
+    $result = paypal_request('/v1/billing/subscriptions/' . rawurlencode($subscription_id) . '/cancel',
         (string) json_encode(['reason' => 'Cancelled by subscriber']),
         paypal_json_headers($token));
 
-    if ($result['status'] !== 204) {
+    if ($result['status'] !== 204
+        && !in_array(paypal_subscription_status($subscription_id), ['', 'CANCELLED', 'EXPIRED'], true)) {
         log_event('error', 'payment', 'PayPal subscription cancel rejected', [
             'subscription_id' => $subscription_id, 'status' => $result['status'], 'body' => $result['raw'],
         ]);

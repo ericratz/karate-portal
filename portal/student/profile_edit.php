@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/config.php';
+require_once __DIR__ . '/../includes/account_link.php';
 require_login();
 
 $user_id  = current_user_id();
@@ -79,8 +80,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !isset($_POST['change_passw
             )->execute([$user_id,$first,$last,$dob,$phone,$email,$ec_name,$ec_phone]);
         }
         // Also update users table name
-        db()->prepare('UPDATE users SET first_name=?, last_name=?, email=? WHERE id=?')
-             ->execute([$first, $last, $email ?: null, $user_id]);
+        sync_login_identity((int)$user_id, $first, $last, $email);
 
         // Stay on this page — index.php is now a SPA redirect stub, so a
         // ?saved=1 flag sent there would never render
@@ -99,6 +99,7 @@ $active_subscription = $student ? $sub_stmt->fetchColumn() : false;
 $autopay_key = $_GET['autopay'] ?? '';
 switch ($autopay_key) {
     case 'cancelled': $autopay_msg = ['type' => 'success', 'text' => 'Monthly auto-pay has been cancelled.']; break;
+    case 'cancel_failed': $autopay_msg = ['type' => 'danger', 'text' => 'PayPal did not accept the cancellation, so auto-pay is still on. Please try again or contact Noji.']; break;
     default:          $autopay_msg = null;
 }
 

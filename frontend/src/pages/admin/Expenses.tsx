@@ -7,7 +7,7 @@ import { useSearchParams } from 'react-router-dom';
 import { apiGet, apiPost, ApiError } from '../../api/client';
 import type { AdminExpensesData } from '../../api/types';
 import { PageState, TruncatedText } from '../../components/shared';
-import { fmtDate } from '../../format';
+import { dojoToday, fmtDate } from '../../format';
 
 const EXPENSE_TYPES = ['rent', 'equipment', 'utilities', 'supplies', 'other'];
 
@@ -28,7 +28,7 @@ export default function Expenses() {
   // Record form state
   const [type, setType] = useState('rent');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(dojoToday);
   const [description, setDescription] = useState('');
 
   const load = useCallback(() => {

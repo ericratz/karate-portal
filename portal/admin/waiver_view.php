@@ -103,6 +103,12 @@ $s = $student;
 function wv(array $sub, string $key, string $fb = ''): string {
     return htmlspecialchars($sub[$key] ?? $fb);
 }
+// What the waiver says, or the student's own record where the waiver is blank.
+// Anything written on the waiver always wins — it is what was signed.
+function wv_or(array $sub, string $key, ?string $account): string {
+    $written = trim((string)($sub[$key] ?? ''));
+    return $written !== '' ? $written : trim((string)$account);
+}
 
 $has_submission = !empty($submission);
 $is_admin = has_role('admin');
@@ -216,7 +222,7 @@ include __DIR__ . '/../includes/header.php';
         <!-- Print Name -->
         <span class="w-label">Print your name (undersigned)</span>
         <input type="text" name="print_name" class="w-input"
-               value="<?= $has_submission ? wv($d,'print_name') : htmlspecialchars(trim(($s['first_name']??'').' '.($s['last_name']??''))) ?>"
+               value="<?= htmlspecialchars(wv_or($d, 'print_name', $s['first_name'] . ' ' . $s['last_name'])) ?>"
                <?= $is_admin ? 'required' : 'readonly' ?>>
 
         <!-- Signature + Date -->
@@ -261,15 +267,15 @@ include __DIR__ . '/../includes/header.php';
         <span class="w-label">Date of Birth</span>
         <?php if ($is_admin): ?>
             <input type="date" name="date_of_birth" class="w-input" style="max-width:220px"
-                   value="<?= htmlspecialchars($d['date_of_birth'] ?? ($s['date_of_birth'] ?? '')) ?>">
+                   value="<?= htmlspecialchars(wv_or($d, 'date_of_birth', $s['date_of_birth'])) ?>">
         <?php else: ?>
-            <div class="w-static" style="max-width:220px"><?= !empty($d['date_of_birth']) ? date('d M Y', (int) strtotime($d['date_of_birth'])) : '' ?></div>
+            <div class="w-static" style="max-width:220px"><?= ($dob_shown = wv_or($d, 'date_of_birth', $s['date_of_birth'])) !== '' ? date('d M Y', (int) strtotime($dob_shown)) : '' ?></div>
         <?php endif; ?>
 
         <!-- Cell Phone -->
         <span class="w-label">Cell Phone Number</span>
         <input type="tel" name="cell_phone" class="w-input" style="max-width:280px"
-               value="<?= $has_submission ? htmlspecialchars(fmt_phone($d['cell_phone'] ?? '')) : htmlspecialchars($s['phone'] ?? '') ?>"
+               value="<?= htmlspecialchars(fmt_phone(wv_or($d, 'cell_phone', $s['phone']))) ?>"
                <?= $is_admin ? '' : 'readonly' ?>>
 
         <!-- Home Phone -->
@@ -281,19 +287,19 @@ include __DIR__ . '/../includes/header.php';
         <!-- Email -->
         <span class="w-label">Email Address</span>
         <input type="email" name="email" class="w-input"
-               value="<?= $has_submission ? wv($d,'email') : htmlspecialchars($s['email'] ?? '') ?>"
+               value="<?= htmlspecialchars(wv_or($d, 'email', $s['email'])) ?>"
                <?= $is_admin ? '' : 'readonly' ?>>
 
         <!-- Street Address -->
         <span class="w-label">Local Street Address</span>
         <input type="text" name="street_address" class="w-input"
-               value="<?= wv($d,'street_address') ?>"
+               value="<?= htmlspecialchars(wv_or($d, 'street_address', $s['street_address'])) ?>"
                <?= $is_admin ? '' : 'readonly' ?>>
 
         <!-- City State ZIP -->
         <span class="w-label">City, State, ZIP</span>
         <input type="text" name="city_state_zip" class="w-input" style="max-width:420px"
-               value="<?= wv($d,'city_state_zip') ?>"
+               value="<?= htmlspecialchars(wv_or($d, 'city_state_zip', $s['city_state_zip'])) ?>"
                <?= $is_admin ? '' : 'readonly' ?>>
 
         <!-- Mailing Address -->

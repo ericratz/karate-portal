@@ -10,21 +10,12 @@
 
 require_once __DIR__ . '/../../../includes/api.php';
 require_once __DIR__ . '/../../../includes/config.php';
+require_once __DIR__ . '/../../../includes/registration_status.php';
 
 api_require_role('admin');
 
 $VALID_TYPES   = ['monthly_tuition', 'registration', 'belt_test', 'slc_training', 'seminar', 'other'];
 $VALID_METHODS = ['paypal', 'cash', 'check', 'mail'];
-
-// If no registration payment remains, revert student back to guest
-function sync_registration_status(int $student_id): void {
-    $stmt = db()->prepare("SELECT COUNT(*) FROM payments WHERE student_id=? AND payment_type='registration'");
-    $stmt->execute([$student_id]);
-    if (!(int)$stmt->fetchColumn()) {
-        db()->prepare("UPDATE students SET student_type='guest' WHERE id=? AND student_type='student'")
-             ->execute([$student_id]);
-    }
-}
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     api_verify_csrf();
@@ -33,13 +24,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     if ($action === 'delete') {
         $del_id = api_int($input, 'id');
-        // Fetch student_id before deleting so we can sync status after
-        $del_row = db()->prepare('SELECT student_id FROM payments WHERE id=?');
-        $del_row->execute([$del_id]);
-        $del_sid = (int)$del_row->fetchColumn();
+        // Read it before deleting: the status sync needs the type, and the
+        // activity log is the only record left of what was removed
+        $del_q = db()->prepare('SELECT student_id, payment_type, amount FROM payments WHERE id=?');
+        $del_q->execute([$del_id]);
+        $del = $del_q->fetch();
         db()->prepare('DELETE FROM payments WHERE id=?')->execute([$del_id]);
-        audit('delete_payment', 'payment', $del_id);
-        if ($del_sid) sync_registration_status($del_sid);
+        if ($del) {
+            audit('delete_payment', 'payment', $del_id,
+                "student_id={$del['student_id']} type={$del['payment_type']} amount={$del['amount']}");
+            sync_registration_status((int)$del['student_id'], (string)$del['payment_type']);
+        }
         api_respond(['deleted' => true]);
     }
 
@@ -52,8 +47,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $month  = api_str($input, 'month_covered');
         $txn    = trim(api_str($input, 'transaction_id'));
         $notes  = trim(api_str($input, 'notes'));
-        if (!$pid || $amount <= 0 || !in_array($type, $VALID_TYPES, true) || !in_array($method, $VALID_METHODS, true)) {
+        $old_q = db()->prepare('SELECT student_id, payment_type, payment_method FROM payments WHERE id=?');
+        $old_q->execute([$pid]);
+        $old = $old_q->fetch();
+        if (!$old) api_error('Payment not found', 404);
+        // An auto-pay charge keeps its method, which cannot be picked by hand
+        if ($amount <= 0 || !in_array($type, $VALID_TYPES, true) || !valid_date(substr($date, 0, 10))
+            || ($method !== $old['payment_method'] && !in_array($method, $VALID_METHODS, true))) {
             api_error('Please fill in all required fields with valid values.', 422);
+        }
+        if ($type === 'monthly_tuition' && $month !== '' && !valid_month($month)) {
+            api_error('Please enter the month covered as YYYY-MM, for example 2026-09.', 422);
         }
         db()->prepare(
             'UPDATE payments SET payment_date=?, payment_type=?, payment_method=?, amount=?,
@@ -65,16 +69,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             ($type === 'monthly_tuition' && $month) ? $month . '-01' : null,
             $pid,
         ]);
-        // Fetch student_id for status sync
-        $sid_row = db()->prepare('SELECT student_id FROM payments WHERE id=?');
-        $sid_row->execute([$pid]);
-        $edit_sid = (int)$sid_row->fetchColumn();
-        // Promote to student if type is now registration
-        if ($type === 'registration' && $edit_sid) {
-            db()->prepare("UPDATE students SET student_type='student' WHERE id=? AND student_type='guest'")->execute([$edit_sid]);
-        }
-        // Revert to guest if registration was removed
-        if ($edit_sid) sync_registration_status($edit_sid);
+        // Promote or revert if this is, or was, a registration payment
+        sync_registration_status((int)$old['student_id'], (string)$old['payment_type'], $type);
         audit('edit_payment', 'payment', $pid);
         api_respond(['saved' => true]);
     }
@@ -91,8 +87,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $payer_name = trim(api_str($input, 'payer_name'));
         $payer_note = trim(api_str($input, 'payer_note'));
 
-        if (!$sid || $amount <= 0 || !in_array($type, $VALID_TYPES, true) || !in_array($method, $VALID_METHODS, true)) {
+        if (!$sid || $amount <= 0 || !valid_date(substr($date, 0, 10)) || !in_array($type, $VALID_TYPES, true) || !in_array($method, $VALID_METHODS, true)) {
             api_error('Please fill in all required fields with valid values.', 422);
+        }
+
+        if ($type === 'monthly_tuition' && $month && !valid_month($month)) {
+            api_error('Please enter the month covered as YYYY-MM, for example 2026-09.', 422);
         }
 
         // Duplicate check (warning only, never blocks): tuition already
@@ -124,10 +124,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         ]);
 
         // Auto-promote guest to student when registration fee is paid
-        if ($type === 'registration') {
-            db()->prepare("UPDATE students SET student_type='student' WHERE id=?")
-                 ->execute([$sid]);
-        }
+        // (parents and instructors keep their own type)
+        sync_registration_status($sid, $type, $type);
         // Send payment receipt email to student
         $receipt_student = db()->prepare('SELECT first_name, last_name, email FROM students WHERE id = ?');
         $receipt_student->execute([$sid]);

@@ -1,7 +1,7 @@
 // @ts-check
 // Tests for student/subscription_cancel.php.
-// The endpoint cancels a student's active PayPal subscription. When there is no
-// active subscription it still redirects to profile_edit.php?autopay=cancelled.
+// The endpoint cancels a student's active PayPal subscription, but only from the
+// submitted form: a plain link carries no CSRF token, so it must do nothing.
 const { test, expect } = require('@playwright/test');
 const { BASE, AUTH } = require('../../helpers');
 
@@ -18,12 +18,27 @@ test('subscription_cancel.php redirects unauthenticated users to login', async (
 test.describe('subscription_cancel — student with no active subscription', () => {
     test.use({ storageState: AUTH.student });
 
-    test('GET subscription_cancel.php redirects to profile_edit?autopay=cancelled', async ({ page }) => {
-        // verify_csrf() skips on GET requests; endpoint proceeds, finds no active
-        // subscription for jsmith, and redirects to profile_edit.php?autopay=cancelled.
+    test('opening it as a link cancels nothing', async ({ page }) => {
         await page.goto(BASE + '/student/subscription_cancel.php');
         await page.waitForLoadState('domcontentloaded');
-        expect(page.url()).toContain('autopay=cancelled');
+        expect(page.url()).toContain('profile_edit.php');
+        expect(page.url()).not.toContain('autopay=');
+    });
+
+    test('the submitted form redirects to profile_edit?autopay=cancelled', async ({ page }) => {
+        await page.goto(BASE + '/student/profile_edit.php');
+        await Promise.all([
+            page.waitForURL(/autopay=cancelled/, { waitUntil: 'domcontentloaded' }),
+            page.evaluate(() => {
+                const form = document.createElement('form');
+                form.method = 'post';
+                form.action = 'subscription_cancel.php';
+                const token = /** @type {Element} */ (document.querySelector('input[name="csrf_token"]'));
+                form.append(token.cloneNode());
+                document.body.append(form);
+                form.submit();
+            }),
+        ]);
         expect(page.url()).toContain('profile_edit.php');
     });
 });

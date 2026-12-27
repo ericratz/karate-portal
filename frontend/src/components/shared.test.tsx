@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
-import { ScoreBadge, StatCard, SubPageHeading } from './shared';
+import { ScoreBadge, StatCard, SubPageHeading, TestDetails } from './shared';
 
 describe('ScoreBadge (PHP score_badge / badge_result)', () => {
   it('shows a grey Pending badge when there is no score', () => {
@@ -18,6 +18,20 @@ describe('ScoreBadge (PHP score_badge / badge_result)', () => {
   it('shows a red percentage badge on fail', () => {
     render(<ScoreBadge result="fail" score={40} />);
     expect(screen.getByText('40%')).toHaveClass('bg-danger');
+  });
+});
+
+describe('TestDetails', () => {
+  it('lists katas, grader and equivalent level', () => {
+    render(<TestDetails katas={['Empi', 'Jion']} grader="Noji Ratzlaff" equivalent="3rd Kyu" />);
+    expect(screen.getByText('Kata: Empi, Jion')).toBeInTheDocument();
+    expect(screen.getByText('Grader: Noji Ratzlaff')).toBeInTheDocument();
+    expect(screen.getByText('Level: 3rd Kyu')).toBeInTheDocument();
+  });
+
+  it('renders nothing for tests recorded before these fields existed', () => {
+    const { container } = render(<TestDetails katas={[]} grader={null} equivalent={null} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });
 
