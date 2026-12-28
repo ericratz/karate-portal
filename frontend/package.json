@@ -14,24 +14,24 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "bootstrap": "^5.3.6",
-    "chart.js": "^4.5.1",
-    "react": "^19.2.8",
+    "bootstrap": "^5.3.9",
+    "chart.js": "^4.6.4",
+    "react": "^19.3.1",
     "react-chartjs-2": "^5.3.1",
-    "react-dom": "^19.2.8",
+    "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^7.0.0",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.7",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.7",
-    "@vitejs/plugin-react": "^6.1.1",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
     "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^29.1.1",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "vitest": "^4.1.12"
   }
 }
